@@ -1,0 +1,53 @@
+services:
+  - type: web
+    name: vybe
+    runtime: node
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.12.0
+
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: OWNER_IDS
+        sync: false
+
+      - key: BOT_PREFIX
+        value: ">"
+      - key: BOT_COLOR
+        value: "#A78BFA"
+      - key: POWERED_BY_TEXT
+        value: Powered by Vybe
+
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_POOL_SIZE
+        value: "5"
+
+      - key: LAVALINK_NAME
+        value: Serenetia
+      - key: LAVALINK_URL
+        value: lavalinkv4.serenetia.com:443
+      - key: LAVALINK_PASSWORD
+        sync: false
+      - key: LAVALINK_SECURE
+        value: "true"
+      - key: LAVALINK_SOURCE
+        value: ytmsearch
+
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false
+
+      - key: SUPPORT_SERVER_URL
+        sync: false
+      - key: SUPPORT_GUILD_ID
+        sync: false
