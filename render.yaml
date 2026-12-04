@@ -32,9 +32,9 @@ services:
         value: "5"
 
       - key: LAVALINK_NAME
-        value: Serenetia
+        value: Jirayu
       - key: LAVALINK_URL
-        value: lavalinkv4.serenetia.com:443
+        value: lavalink.jirayu.net:443
       - key: LAVALINK_PASSWORD
         sync: false
       - key: LAVALINK_SECURE
