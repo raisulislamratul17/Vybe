@@ -7,8 +7,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  MessageFlags,
-  PermissionsBitField
+  MessageFlags
 } = require("discord.js");
 const UserPreferences = require("../../schema/userpreferences");
 const PrefixSchema = require("../../schema/prefix");
@@ -259,6 +258,18 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
   });
 }
 
+async function verifyAudible(client, guild, player, channel, notify) {
+  try {
+    const { ensureAudible } = require("../../utils/voiceGuard");
+    const result = await ensureAudible(client, guild, player, channel);
+    if (result.ok) return;
+    const details = result.issues.map((issue) => `> - ${issue}`).join("\n");
+    await notify?.(`**${client.emoji.warn} Music may be inaudible in this channel:**\n${details}`);
+  } catch (error) {
+    console.error("Voice audit failed:", error);
+  }
+}
+
 module.exports = {
   name: "play",
   category: "Music",
@@ -366,12 +377,10 @@ module.exports = {
 
     const channel = interaction.member.voice.channel;
 
-    if (!interaction.guild.members.me.permissions.has([
-      PermissionsBitField.Flags.Connect,
-      PermissionsBitField.Flags.Speak,
-    ])) {
+    const voice = await require("../../utils/voiceGuard").prepareVoice(client, interaction.guild, channel);
+    if (!voice.ok) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.warn} I don't have enough permissions! Please give me \`CONNECT\` and \`SPEAK\`.**`);
+        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -546,10 +555,16 @@ module.exports = {
         const container = new ContainerBuilder()
           .addTextDisplayComponents(successDisplay);
 
-        return interaction.editReply({
+        await interaction.editReply({
           components: [container],
           flags: MessageFlags.IsComponentsV2
         });
+
+        if (!isPlaying) {
+          void verifyAudible(client, interaction.guild, player, channel, (content) =>
+            interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
+        }
+        return;
       }
 
       const track = searchResult.tracks[0];
@@ -610,6 +625,11 @@ module.exports = {
           client,
           userId: interaction.user.id,
         });
+      }
+
+      if (!isPlaying) {
+        void verifyAudible(client, interaction.guild, player, channel, (content) =>
+          interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
       }
 
       return;
@@ -720,14 +740,10 @@ module.exports = {
       });
     }
 
-    if (
-      !message.guild.members.me.permissions.has([
-        PermissionsBitField.Flags.Connect,
-        PermissionsBitField.Flags.Speak,
-      ])
-    ) {
+    const voice = await require("../../utils/voiceGuard").prepareVoice(client, message.guild, channel);
+    if (!voice.ok) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.warn} I don't have enough permissions! Please give me \`CONNECT\` and \`SPEAK\`.**`);
+        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -996,7 +1012,8 @@ module.exports = {
         }
       }
 
-      if (!player.playing && !player.paused) {
+      const startedPlayback = !player.playing && !player.paused;
+      if (startedPlayback) {
         await player.play();
       }
 
@@ -1225,6 +1242,11 @@ module.exports = {
             }
           });
         }
+      }
+
+      if (startedPlayback) {
+        void verifyAudible(client, message.guild, player, channel, (content) =>
+          message.channel.send({ content }).catch(() => {}));
       }
     } catch (error) {
       console.error("Error in play command:", error);

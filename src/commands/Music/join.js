@@ -52,9 +52,10 @@ module.exports = {
       });
     }
 
-    if (!interaction.guild.members.me.permissions.has(PermissionsBitField.resolve(["Speak", "Connect"]))) {
+    const voice = await require("../../utils/voiceGuard").prepareVoice(client, interaction.guild, channel);
+    if (!voice.ok) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.warn} I don't have enough permissions to execute this command! Please give me permission \`CONNECT\` or \`SPEAK\`.**`);
+        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -65,7 +66,7 @@ module.exports = {
       });
     }
 
-    await client.manager.createPlayer({
+    const newPlayer = await client.manager.createPlayer({
       guildId: interaction.guild.id,
       voiceId: interaction.member.voice.channel.id,
       textId: interaction.channel.id,
@@ -73,6 +74,17 @@ module.exports = {
       deaf: true,
       mute: false,
     });
+
+    void require("../../utils/voiceGuard")
+      .ensureAudible(client, interaction.guild, newPlayer, channel)
+      .then((result) => {
+        if (result.ok) return;
+        interaction.followUp({
+          content: `**${client.emoji.warn} Music may be inaudible:**\n${result.issues.map((issue) => `> - ${issue}`).join("\n")}`,
+          flags: MessageFlags.Ephemeral,
+        }).catch(() => {});
+      })
+      .catch(() => {});
 
     const successDisplay = new TextDisplayBuilder()
       .setContent(`**${client.emoji.check} Joined <#${channel.id}> and bound to <#${interaction.channel.id}>**`);
@@ -112,15 +124,10 @@ module.exports = {
       });
     }
 
-    if (
-      !message.guild.members.me.permissions.has(
-        PermissionsBitField.resolve(["Speak", "Connect"]),
-      )
-    ) {
+    const voice = await require("../../utils/voiceGuard").prepareVoice(client, message.guild, channel);
+    if (!voice.ok) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(
-          `**${client.emoji.warn} I don't have enough permissions to execute this command! Please give me permission \`CONNECT\` or \`SPEAK\`.**`
-        );
+        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -131,7 +138,7 @@ module.exports = {
       });
     }
 
-    await client.manager.createPlayer({
+    const newPlayer = await client.manager.createPlayer({
       guildId: message.guild.id,
       voiceId: message.member.voice.channel.id,
       textId: message.channel.id,
@@ -139,6 +146,16 @@ module.exports = {
       deaf: true,
       mute: false,
     });
+
+    void require("../../utils/voiceGuard")
+      .ensureAudible(client, message.guild, newPlayer, channel)
+      .then((result) => {
+        if (result.ok) return;
+        message.channel.send({
+          content: `**${client.emoji.warn} Music may be inaudible:**\n${result.issues.map((issue) => `> - ${issue}`).join("\n")}`,
+        }).catch(() => {});
+      })
+      .catch(() => {});
 
     const successDisplay = new TextDisplayBuilder()
       .setContent(
