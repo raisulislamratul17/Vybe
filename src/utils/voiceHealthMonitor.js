@@ -1,5 +1,3 @@
-const { forceVoiceReconnect, isLavalinkConnected } = require("./voiceGuard");
-
 class VoiceHealthMonitor {
     constructor(client) {
         this.client = client;
@@ -58,10 +56,6 @@ class VoiceHealthMonitor {
                 return;
             }
 
-            // A previous recovery may have rebuilt the player. Always audit the
-            // player the manager currently holds, not the captured reference.
-            player = currentPlayer;
-
             const guild = this.client.guilds.cache.get(player.guildId);
             if (!guild) {
                 this.stopMonitoring(player.guildId);
@@ -76,19 +70,6 @@ class VoiceHealthMonitor {
 
             const botMember = guild.members.cache.get(this.client.user.id);
             if (!botMember?.voice?.channelId) {
-
-                // The player still has music but the bot is no longer in the
-                // channel: rebuild the voice session instead of giving up.
-                if (player.playing || player.queue?.current) {
-                    this.client.logger?.log(
-                        `[VoiceHealth] Bot left the voice channel for guild ${player.guildId}, rebuilding`,
-                        'warn'
-                    );
-                    const result = await forceVoiceReconnect(
-                        this.client, guild, player, voiceChannel
-                    );
-                    if (result.connected) return;
-                }
 
                 const TwoFourSeven = require('../schema/247');
                 const twoFourSeven = await TwoFourSeven.findOne({ Guild: player.guildId });
@@ -210,30 +191,6 @@ class VoiceHealthMonitor {
                     'log'
                 );
                 await this.refreshConnection(player, guild, voiceChannel);
-            }
-
-            if (player.playing && !isLavalinkConnected(player)) {
-                this.client.logger?.log(
-                    `[VoiceHealth] Lavalink voice link is down for guild ${player.guildId}, forcing a full reconnect`,
-                    'warn'
-                );
-                try {
-                    const result = await forceVoiceReconnect(
-                        this.client, guild, player, voiceChannel
-                    );
-                    player = result.player || player;
-                    this.client.logger?.log(
-                        result.connected
-                            ? `[VoiceHealth] Voice link restored for guild ${player.guildId}`
-                            : `[VoiceHealth] Voice link still down for guild ${player.guildId}`,
-                        result.connected ? 'log' : 'error'
-                    );
-                } catch (refreshError) {
-                    this.client.logger?.log(
-                        `[VoiceHealth] Failed to refresh Lavalink voice link: ${refreshError.message}`,
-                        'error'
-                    );
-                }
             }
 
             if (player.playing && player.queue?.current) {

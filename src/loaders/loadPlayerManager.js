@@ -5,7 +5,6 @@ const { Connectors, LoadType, Constants } = require("shoukaku");
 const { State } = Constants;
 const Prefix = require("../schema/prefix");
 const { sessionRecoveryStructures } = require("../utils/lavalinkSessionRecovery");
-const { nodeVersion, supportsDave } = require("../utils/lavalinkVersion");
 
 const searchEngines = {
   DEEZER: "dzsearch",
@@ -38,82 +37,6 @@ module.exports = function loadPlayerManager(client) {
   manager.searchEngines = searchEngines;
 
   manager.defaultSearchEngine = client.config.node_source;
-
-  // Prefer nodes that can actually complete Discord's DAVE (E2EE) voice
-  // handshake. Without this, a legacy node with a low player count can be
-  // selected for new players and every track stays silent.
-  // Known DAVE nodes are hinted in config so preference applies immediately;
-  // the ready handler verifies the version and corrects the hint.
-  const daveNodes = new Set(
-    (client.config.nodes || []).filter((node) => node.dave).map((node) => node.name)
-  );
-  manager.shoukaku.options.nodeResolver = (nodes) => {
-    const connected = [...nodes.values()].filter((node) => node.state === State.CONNECTED);
-    if (!connected.length) return undefined;
-    const preferred = connected.filter((node) => daveNodes.has(node.name));
-    const pool = preferred.length ? preferred : connected;
-    return pool.sort((a, b) => a.penalties - b.penalties)[0];
-  };
-
-  manager.shoukaku.on("ready", async (name) => {
-    const node = manager.shoukaku.nodes.get(name);
-    if (!node) return;
-
-    try {
-      const info = await node.rest.getLavalinkInfo?.();
-      const version = nodeVersion(info);
-      const dave = supportsDave(info);
-
-      if (dave) daveNodes.add(name);
-      else daveNodes.delete(name);
-
-      node.__vybeDave = dave;
-      manager.shoukaku.__daveNodeNames = daveNodes;
-
-      client.logger?.log?.(
-        `[Lavalink] Node "${name}" ready · ${version || "unknown version"}` +
-          (dave === false
-            ? " · no DAVE/E2EE support; voice will stay silent in DAVE channels"
-            : ""),
-        dave === false ? "warn" : "log"
-      );
-
-      // Rebuild players that were created before a DAVE-capable node appeared.
-      // Moving a Shoukaku player across nodes re-sends the voice payload but
-      // does not carry the current track, so a full rebuild (which restores the
-      // track, queue and position) is the safer path.
-      if (dave) {
-        const { forceVoiceReconnect } = require("../utils/voiceGuard");
-        for (const player of manager.players.values()) {
-          const current = player.shoukaku?.node;
-          if (!current || current.name === name || current.__vybeDave !== false) continue;
-
-          const guild = client.guilds.cache.get(player.guildId);
-          const channel = guild?.channels?.cache?.get(player.voiceId);
-          if (!guild || !channel) continue;
-
-          try {
-            const result = await forceVoiceReconnect(client, guild, player, channel);
-            client.logger?.log?.(
-              `[Lavalink] Rebuilt guild ${player.guildId} on "${name}"` +
-                (result.connected ? "" : " (voice link still down)"),
-              result.connected ? "log" : "warn"
-            );
-          } catch (error) {
-            client.logger?.log?.(
-              `[Lavalink] Could not rebuild guild ${player.guildId} on "${name}": ${error.message}`,
-              "warn"
-            );
-          }
-        }
-      }
-    } catch (error) {
-      client.logger?.log?.(
-        `[Lavalink] Could not read the version of node "${name}": ${error.message}`,
-        "warn"
-      );
-    }
-  });
 
   const createPlayer = manager.createPlayer.bind(manager);
   manager.createPlayer = async function (options) {

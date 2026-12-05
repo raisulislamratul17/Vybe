@@ -7,7 +7,8 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  MessageFlags
+  MessageFlags,
+  PermissionsBitField
 } = require("discord.js");
 const UserPreferences = require("../../schema/userpreferences");
 const PrefixSchema = require("../../schema/prefix");
@@ -213,8 +214,7 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
   });
 
   collector.on("collect", async (interaction) => {
-    const active = client.manager.players.get(player.guildId) || player;
-    if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== active.voiceId) {
+    if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== player.voiceId) {
       return interaction.reply({ content: `**${client.emoji.warn} You must be in my voice channel to use this.**`, flags: MessageFlags.Ephemeral });
     }
 
@@ -225,8 +225,8 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
 
     try {
       let trackIndex = -1;
-      if (active && active.queue) {
-        trackIndex = active.queue.findIndex((t) => t.identifier === identifier);
+      if (player && player.queue) {
+        trackIndex = player.queue.findIndex((t) => t.identifier === identifier);
       }
 
       if (trackIndex === -1) {
@@ -234,13 +234,13 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
         return;
       }
 
-      const queueTrack = active.queue[trackIndex];
+      const queueTrack = player.queue[trackIndex];
 
       if (action === "remove") {
-        active.queue.splice(trackIndex, 1);
+        player.queue.splice(trackIndex, 1);
       } else if (action === "playnext") {
-        active.queue.splice(trackIndex, 1);
-        active.queue.unshift(queueTrack);
+        player.queue.splice(trackIndex, 1);
+        player.queue.unshift(queueTrack);
       } else {
         return;
       }
@@ -257,25 +257,6 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
       console.error(`Error handling ${action} track action:`, err);
     }
   });
-}
-
-async function verifyAudible(client, guild, player, channel, notify) {
-  try {
-    const { ensureAudible } = require("../../utils/voiceGuard");
-    const result = await ensureAudible(client, guild, player, channel);
-    if (result.actions?.length) {
-      client.logger?.log?.(`[VoiceGuard] guild ${guild.id}: ${result.actions.join(" | ")}`, "debug");
-    }
-    if (result.ok) return;
-    client.logger?.log?.(
-      `[VoiceGuard] Playback may be inaudible in guild ${guild.id}: ${result.issues.join(" | ")}`,
-      "warn"
-    );
-    const details = result.issues.map((issue) => `> - ${issue}`).join("\n");
-    await notify?.(`**${client.emoji.warn} Music may be inaudible in this channel:**\n${details}`);
-  } catch (error) {
-    console.error("Voice audit failed:", error);
-  }
 }
 
 module.exports = {
@@ -385,10 +366,12 @@ module.exports = {
 
     const channel = interaction.member.voice.channel;
 
-    const voice = await require("../../utils/voiceGuard").prepareVoice(client, interaction.guild, channel);
-    if (!voice.ok) {
+    if (!interaction.guild.members.me.permissions.has([
+      PermissionsBitField.Flags.Connect,
+      PermissionsBitField.Flags.Speak,
+    ])) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
+        .setContent(`**${client.emoji.warn} I don't have enough permissions! Please give me \`CONNECT\` and \`SPEAK\`.**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -486,19 +469,6 @@ module.exports = {
         }
       }
 
-      // Repair a dead voice link before sending the track to Lavalink. A stale
-      // Shoukaku connection would otherwise accept the track and stay silent.
-      const voiceReady = await require("../../utils/voiceGuard").ensureVoiceReady(
-        client, interaction.guild, player, channel
-      );
-      player = voiceReady.player || player;
-      if (voiceReady.actions?.length) {
-        client.logger?.log?.(
-          `[VoiceGuard] preflight guild ${interaction.guild.id}: ${voiceReady.actions.join(" | ")}`,
-          voiceReady.ok ? "debug" : "warn"
-        );
-      }
-
       let searchResult;
       const slashSearchOptions = await getSearchOptionsForUser(interaction.user.id, query);
       try {
@@ -576,16 +546,10 @@ module.exports = {
         const container = new ContainerBuilder()
           .addTextDisplayComponents(successDisplay);
 
-        await interaction.editReply({
+        return interaction.editReply({
           components: [container],
           flags: MessageFlags.IsComponentsV2
         });
-
-        if (!isPlaying) {
-          void verifyAudible(client, interaction.guild, player, channel, (content) =>
-            interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
-        }
-        return;
       }
 
       const track = searchResult.tracks[0];
@@ -646,11 +610,6 @@ module.exports = {
           client,
           userId: interaction.user.id,
         });
-      }
-
-      if (!isPlaying) {
-        void verifyAudible(client, interaction.guild, player, channel, (content) =>
-          interaction.followUp({ content, flags: MessageFlags.Ephemeral }).catch(() => {}));
       }
 
       return;
@@ -761,10 +720,14 @@ module.exports = {
       });
     }
 
-    const voice = await require("../../utils/voiceGuard").prepareVoice(client, message.guild, channel);
-    if (!voice.ok) {
+    if (
+      !message.guild.members.me.permissions.has([
+        PermissionsBitField.Flags.Connect,
+        PermissionsBitField.Flags.Speak,
+      ])
+    ) {
       const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.warn} ${voice.problem}**`);
+        .setContent(`**${client.emoji.warn} I don't have enough permissions! Please give me \`CONNECT\` and \`SPEAK\`.**`);
 
       const container = new ContainerBuilder()
         .addTextDisplayComponents(errorDisplay);
@@ -882,18 +845,6 @@ module.exports = {
         if (player.textId !== message.channel.id) {
           player.textId = message.channel.id;
         }
-      }
-
-      // Repair a dead voice link before sending the track to Lavalink.
-      const voiceReady = await require("../../utils/voiceGuard").ensureVoiceReady(
-        client, message.guild, player, channel
-      );
-      player = voiceReady.player || player;
-      if (voiceReady.actions?.length) {
-        client.logger?.log?.(
-          `[VoiceGuard] preflight guild ${message.guild.id}: ${voiceReady.actions.join(" | ")}`,
-          voiceReady.ok ? "debug" : "warn"
-        );
       }
 
       const currentQueueSize = player.queue.size;
@@ -1045,8 +996,7 @@ module.exports = {
         }
       }
 
-      const startedPlayback = !player.playing && !player.paused;
-      if (startedPlayback) {
+      if (!player.playing && !player.paused) {
         await player.play();
       }
 
@@ -1165,8 +1115,7 @@ module.exports = {
           });
 
           collector.on('collect', async (interaction) => {
-            const active = client.manager.players.get(player.guildId) || player;
-            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== active.voiceId) {
+            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== player.voiceId) {
               return interaction.reply({ content: `**${client.emoji.warn} You must be in my voice channel to use this.**`, flags: MessageFlags.Ephemeral });
             }
 
@@ -1178,13 +1127,13 @@ module.exports = {
             if (action === 'remove') {
               try {
                 let trackIndex = -1;
-                if (active && active.queue) {
-                  trackIndex = active.queue.findIndex(t => t.identifier === identifier);
+                if (player && player.queue) {
+                  trackIndex = player.queue.findIndex(t => t.identifier === identifier);
                 }
 
                 if (trackIndex !== -1) {
-                  const removedTrack = active.queue[trackIndex];
-                  active.queue.splice(trackIndex, 1);
+                  const removedTrack = player.queue[trackIndex];
+                  player.queue.splice(trackIndex, 1);
 
                   const updatedDisplay = new TextDisplayBuilder()
                     .setContent(`**${client.emoji.check} Removed [${removedTrack.title}](${removedTrack.uri}) from queue.**`);
@@ -1209,14 +1158,14 @@ module.exports = {
             } else if (action === 'playnext') {
               try {
                 let trackIndex = -1;
-                if (active && active.queue) {
-                  trackIndex = active.queue.findIndex(t => t.identifier === identifier);
+                if (player && player.queue) {
+                  trackIndex = player.queue.findIndex(t => t.identifier === identifier);
                 }
 
                 if (trackIndex !== -1) {
-                  const trackToMove = active.queue[trackIndex];
-                  active.queue.splice(trackIndex, 1);
-                  active.queue.unshift(trackToMove);
+                  const trackToMove = player.queue[trackIndex];
+                  player.queue.splice(trackIndex, 1);
+                  player.queue.unshift(trackToMove);
 
                   const updatedDisplay = new TextDisplayBuilder()
                     .setContent(`**${client.emoji.check} Moved [${trackToMove.title}](${trackToMove.uri}) to next in queue.**`);
@@ -1276,11 +1225,6 @@ module.exports = {
             }
           });
         }
-      }
-
-      if (startedPlayback) {
-        void verifyAudible(client, message.guild, player, channel, (content) =>
-          message.channel.send({ content }).catch(() => {}));
       }
     } catch (error) {
       console.error("Error in play command:", error);
