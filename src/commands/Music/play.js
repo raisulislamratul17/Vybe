@@ -262,7 +262,14 @@ async function verifyAudible(client, guild, player, channel, notify) {
   try {
     const { ensureAudible } = require("../../utils/voiceGuard");
     const result = await ensureAudible(client, guild, player, channel);
+    if (result.actions?.length) {
+      client.logger?.log?.(`[VoiceGuard] guild ${guild.id}: ${result.actions.join(" | ")}`, "debug");
+    }
     if (result.ok) return;
+    client.logger?.log?.(
+      `[VoiceGuard] Playback may be inaudible in guild ${guild.id}: ${result.issues.join(" | ")}`,
+      "warn"
+    );
     const details = result.issues.map((issue) => `> - ${issue}`).join("\n");
     await notify?.(`**${client.emoji.warn} Music may be inaudible in this channel:**\n${details}`);
   } catch (error) {

@@ -26,6 +26,9 @@ module.exports = {
     const botVoiceChannel = botMember?.voice.channel;
 
     if (oldState.id === botId && oldState.channelId && !newState.channelId) {
+      // A deliberate voice-guard reconnect must not be treated as the bot
+      // leaving: do not pause/destroy the player or trigger 24/7 rejoin.
+      if (player?.data?.get("voiceGuardReconnecting")) return;
       try {
         const twoFourSeven = await TwoFourSeven.findOne({ Guild: guildId });
 

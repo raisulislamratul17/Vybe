@@ -4,6 +4,7 @@ const { ChannelType, PermissionsBitField } = require("discord.js");
 const {
   describeVoiceProblem,
   ensureAudible,
+  forceVoiceReconnect,
   isLavalinkConnected,
   isStageChannel,
   prepareVoice,
@@ -164,6 +165,42 @@ test("ensureAudible reports when the Lavalink voice link stays down", async () =
   assert.equal(refreshes, 1);
   assert.equal(result.ok, false);
   assert.ok(result.issues.some((issue) => /voice gateway/i.test(issue)));
+});
+
+test("forceVoiceReconnect leaves and rejoins to create a fresh voice session", async () => {
+  const channel = {
+    id: "222222222222222222",
+    rtcRegion: null,
+    setRTCRegion: async () => {},
+  };
+  const guild = fakeGuild();
+  const calls = [];
+  const player = {
+    playing: true,
+    queue: { current: { title: "Song" } },
+    data: new Map(),
+    shoukaku: { ping: -1, position: 5000, seekTo: async () => {} },
+    play: async () => {
+      player.playing = true;
+    },
+  };
+  guild.members.me.voice.setChannel = async (id) => {
+    calls.push(id);
+    guild.members.me.voice.channelId = id;
+    if (id) player.shoukaku.ping = 35;
+  };
+
+  const connected = await forceVoiceReconnect(
+    { logger: { log() {} } },
+    guild,
+    player,
+    channel,
+    { waitMs: 0, pingAttempts: 1, pingDelay: 0 }
+  );
+
+  assert.equal(connected, true);
+  assert.deepEqual(calls, [null, channel.id]);
+  assert.equal(player.data.get("voiceGuardReconnecting"), true);
 });
 
 test("ensureAudible reports when the bot is stuck in another channel", async () => {

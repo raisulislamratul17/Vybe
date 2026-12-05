@@ -137,6 +137,84 @@ async function promoteStageSpeaker(guild) {
   }
 }
 
+// Last-resort recovery: leave and immediately rejoin the channel. This forces
+// Discord to issue a brand-new voice session/token, which is the only reliable
+// way to fix a Lavalink voice link that is stuck at ping -1.
+async function forceVoiceReconnect(client, guild, player, channel, {
+  waitMs = 1200,
+  pingAttempts = 12,
+  pingDelay = 500,
+} = {}) {
+  const me = await fetchMe(guild);
+  if (!me?.voice?.channelId) return false;
+
+  const track = player?.queue?.current || null;
+  const position = Number(player?.shoukaku?.position) || 0;
+  const wasPlaying = Boolean(player?.playing);
+
+  player?.data?.set("voiceGuardReconnecting", true);
+  try {
+    client?.logger?.log?.(`[VoiceGuard] Forcing a full voice reconnect for guild ${guild.id}`, "warn");
+    await me.voice.setChannel(null);
+    await wait(waitMs);
+    await me.voice.setChannel(channel.id);
+    await waitForChannel(guild, channel.id);
+
+    let connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
+
+    // If the channel is pinned to a voice region the node cannot reach, reset it
+    // to automatic and try one more fresh session.
+    if (!connected && channel.rtcRegion) {
+      try {
+        await channel.setRTCRegion(null, "Vybe: reset voice region after failed reconnect");
+        client?.logger?.log?.(`[VoiceGuard] Reset voice region for guild ${guild.id} to automatic`, "warn");
+        await wait(1000);
+        await me.voice.setChannel(null);
+        await wait(waitMs);
+        await me.voice.setChannel(channel.id);
+        await waitForChannel(guild, channel.id);
+        connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
+      } catch (regionError) {
+        client?.logger?.log?.(`[VoiceGuard] Voice region reset failed: ${regionError.message}`, "error");
+      }
+    }
+
+    // Leaving can close Lavalink's voice socket and stop the track. Resume it
+    // only if the same track is still current, so we never replay an old song.
+    if (track && wasPlaying && player.queue?.current === track && !player.playing) {
+      try {
+        await player.play(track, { replaceCurrent: true });
+        if (position > 1000) {
+          try {
+            await player.shoukaku?.seekTo?.(position);
+          } catch {
+            // Live streams are not seekable.
+          }
+        }
+        client?.logger?.log?.(`[VoiceGuard] Resumed "${track.title}" after reconnect`, "log");
+      } catch (resumeError) {
+        client?.logger?.log?.(`[VoiceGuard] Could not resume track after reconnect: ${resumeError.message}`, "error");
+      }
+    }
+
+    client?.logger?.log?.(
+      connected
+        ? `[VoiceGuard] Full reconnect restored the voice link for guild ${guild.id} (${player?.shoukaku?.ping}ms)`
+        : `[VoiceGuard] Full reconnect did not restore the voice link for guild ${guild.id}`,
+      connected ? "log" : "error"
+    );
+    return connected;
+  } catch (error) {
+    client?.logger?.log?.(`[VoiceGuard] Full voice reconnect failed: ${error.message}`, "error");
+    return false;
+  } finally {
+    // AutoDestroy's leave handler checks this flag; keep it set long enough for
+    // the gateway event to arrive, then clear it.
+    const timer = setTimeout(() => player?.data?.delete("voiceGuardReconnecting"), 5000);
+    timer?.unref?.();
+  }
+}
+
 // Runs before the player joins: blocks the command with a precise reason when
 // the bot really cannot speak in that channel.
 async function prepareVoice(client, guild, channel) {
@@ -218,6 +296,10 @@ async function ensureAudible(client, guild, player, channel, {
       }
       connected = await waitForLavalink(player, { attempts: pingAttempts * 2, delay: pingDelay });
     }
+    if (!connected) {
+      connected = await forceVoiceReconnect(client, guild, player, channel);
+      actions.push(connected ? "Forced a full voice reconnect." : "Full voice reconnect did not restore the voice link.");
+    }
     if (!connected) issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
   }
 
@@ -227,6 +309,7 @@ async function ensureAudible(client, guild, player, channel, {
 module.exports = {
   describeVoiceProblem,
   ensureAudible,
+  forceVoiceReconnect,
   isLavalinkConnected,
   isStageChannel,
   prepareVoice,
