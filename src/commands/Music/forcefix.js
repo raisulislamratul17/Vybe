@@ -4,7 +4,6 @@ const {
     TextDisplayBuilder,
     SeparatorBuilder
 } = require("discord.js");
-const { safeDestroyPlayer } = require("../../utils/playerUtils");
 
 module.exports = {
     name: "forcefix",
@@ -148,51 +147,42 @@ async function updateMessage(msg, client, message, type, error) {
 }
 
 async function fullFix(client, guildId, voiceChannel, message) {
-    const existingPlayer = client.manager.players.get(guildId);
+    const guild = client.guilds.cache.get(guildId);
+    const { forceVoiceReconnect, waitForVoiceLink } = require("../../utils/voiceGuard");
 
-    if (existingPlayer) {
+    let player = client.manager.players.get(guildId);
+    let createdNow = false;
+
+    if (!player) {
+        player = await client.manager.createPlayer({
+            guildId,
+            voiceId: voiceChannel.id,
+            textId: message.channel.id,
+            volume: 80,
+            deaf: true,
+        });
+        createdNow = true;
+    }
+
+    const result = createdNow
+        ? { connected: await waitForVoiceLink(player), player }
+        : await forceVoiceReconnect(client, guild, player, voiceChannel);
+
+    if (!result.connected) {
+        // Final fallback: ask Discord directly for a fresh voice state.
         try {
-            await safeDestroyPlayer(existingPlayer);
+            const me = guild?.members?.me;
+            if (me?.voice) {
+                await me.voice.setChannel(null);
+                await delay(1500);
+                await me.voice.setChannel(voiceChannel.id);
+            }
         } catch {
         }
     }
 
-    try {
-        const guild = client.guilds.cache.get(guildId);
-        if (guild?.members?.me?.voice?.channel) {
-            await guild.members.me.voice.setChannel(null);
-        }
-    } catch {
-    }
-
-    await delay(3000);
-
-    try {
-        const guild = client.guilds.cache.get(guildId);
-        if (guild && voiceChannel && guild.members.me) {
-            try {
-                await guild.members.me.voice.setChannel(voiceChannel);
-            } catch (voiceError) {
-                console.log(`Could not rejoin voice channel: ${voiceError.message}`);
-            }
-        }
-    } catch (rejoinError) {
-        console.log(`Rejoin error: ${rejoinError.message}`);
-    }
-
-    await delay(2000);
-
-    try {
-        if (client.user) {
-            await client.rest.patch(`/guilds/${guildId}/voice-states/${client.user.id}`, {
-                body: {
-                    channel_id: voiceChannel.id,
-                    suppress: false,
-                    request_to_speak_timestamp: null,
-                },
-            });
-        }
-    } catch {
+    if (!result.connected) {
+        throw new Error("The Lavalink node could not establish a voice connection to this channel.");
     }
 }
 

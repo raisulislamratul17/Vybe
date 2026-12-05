@@ -3,14 +3,79 @@ const { ChannelType, PermissionsBitField } = require("discord.js");
 const FLAGS = PermissionsBitField.Flags;
 const STAGE_CHANNEL = ChannelType.GuildStageVoice;
 
+// Guilds whose voice session is currently being rebuilt by us. AutoDestroy
+// checks this set so an intentional leave/rejoin is not treated as a real
+// disconnect (which would pause or destroy the player mid-recovery).
+const reconnectingGuilds = new Set();
+
+function isVoiceGuardReconnecting(guildId) {
+  return Boolean(guildId) && reconnectingGuilds.has(guildId);
+}
+
 function isStageChannel(channel) {
   return channel?.type === STAGE_CHANNEL;
 }
 
-// Lavalink reports ping -1 when it has no voice gateway connection, even if the
-// bot still appears in the channel on Discord's side. That is silent playback.
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Lavalink reports ping -1 when it has no voice gateway connection. A missing
+// or disconnected Shoukaku connection is equally fatal even if the cached ping
+// is still 0 (a freshly created Shoukaku player starts at 0).
 function isLavalinkConnected(player) {
   if (!player?.shoukaku) return true; // unknown state, do not force a refresh
+  if (Number(player.shoukaku.ping) < 0) return false;
+
+  const connections = player.shoukaku.node?.manager?.connections;
+  if (connections && typeof connections.get === "function") {
+    const connection = connections.get(player.guildId);
+    if (!connection) return false;
+    // State.CONNECTED === 1 in Shoukaku.
+    if (typeof connection.state === "number" && connection.state !== 1) return false;
+  }
+
+  return true;
+}
+
+// Authoritative check straight from Lavalink. The websocket `playerUpdate` can
+// lag behind, but REST returns the live voice-gateway state. A short timeout
+// keeps /voicecheck and recovery responsive when a node is unresponsive.
+async function fetchLavalinkState(player, timeoutMs = 5000) {
+  const rest = player?.shoukaku?.node?.rest;
+  if (!rest?.getPlayer || !player?.guildId) return null;
+
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+    timer?.unref?.();
+  });
+
+  try {
+    return await Promise.race([rest.getPlayer(player.guildId), timeout]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForVoiceLink(player, { attempts = 16, delay = 500 } = {}) {
+  if (!player?.shoukaku) return true;
+
+  let lastState = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    lastState = await fetchLavalinkState(player);
+    if (lastState?.state?.connected === true) return true;
+    // Do not fail fast: Lavalink reports connected:false while the voice
+    // handshake is still in progress. Wait the whole window before giving up.
+    await wait(delay);
+  }
+
+  if (lastState?.state && typeof lastState.state.connected === "boolean") {
+    return lastState.state.connected;
+  }
+
   return Number(player.shoukaku.ping) >= 0;
 }
 
@@ -64,14 +129,10 @@ function voiceDiagnostics({ guild, channel, player, me } = {}) {
   }
   if (player && Number(player.volume) === 0) issues.push("The player volume is 0%.");
   if (player?.shoukaku && !isLavalinkConnected(player)) {
-    issues.push("Lavalink is not connected to Discord's voice gateway (ping -1). Play a track to refresh the voice link.");
+    issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
   }
 
   return { state, issues, ok: issues.length === 0 };
-}
-
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function fetchMe(guild) {
@@ -92,17 +153,10 @@ async function waitForVoiceState(guild, { attempts = 6, delay = 250 } = {}) {
   return me;
 }
 
-async function waitForLavalink(player, { attempts = 4, delay = 500 } = {}) {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (isLavalinkConnected(player)) return true;
-    await wait(delay);
-  }
-  return isLavalinkConnected(player);
-}
-
 async function waitForChannel(guild, channelId, { attempts = 8, delay = 250 } = {}) {
   let me = await fetchMe(guild);
-  for (let attempt = 0; attempt < attempts && me?.voice && me.voice.channelId !== channelId; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (me?.voice?.channelId === channelId) return me;
     await wait(delay);
     me = await fetchMe(guild);
   }
@@ -137,82 +191,218 @@ async function promoteStageSpeaker(guild) {
   }
 }
 
-// Last-resort recovery: leave and immediately rejoin the channel. This forces
-// Discord to issue a brand-new voice session/token, which is the only reliable
-// way to fix a Lavalink voice link that is stuck at ping -1.
+// Full recovery: tear the Kazagumo/Shoukaku player down and build a brand-new
+// one. A same-channel op 4 (setVoiceChannel) only reuses the existing, possibly
+// dead Shoukaku connection, so it cannot repair a link stuck at ping -1.
+// Recreating the player forces a fresh op 4 -> VOICE_STATE_UPDATE ->
+// VOICE_SERVER_UPDATE handshake and re-sends the voice payload to Lavalink.
 async function forceVoiceReconnect(client, guild, player, channel, {
-  waitMs = 1200,
-  pingAttempts = 12,
+  waitMs = 1000,
+  pingAttempts = 16,
   pingDelay = 500,
 } = {}) {
-  const me = await fetchMe(guild);
-  if (!me?.voice?.channelId) return false;
+  const manager = client?.manager;
+  if (!manager || !guild?.id || !channel?.id) {
+    return { connected: false, player: player || null };
+  }
 
-  const track = player?.queue?.current || null;
-  const position = Number(player?.shoukaku?.position) || 0;
-  const wasPlaying = Boolean(player?.playing);
+  const guildId = guild.id;
+  const voiceId = channel.id;
+  const log = (message, level = "log") => client?.logger?.log?.(`[VoiceGuard] ${message}`, level);
 
-  player?.data?.set("voiceGuardReconnecting", true);
-  try {
-    client?.logger?.log?.(`[VoiceGuard] Forcing a full voice reconnect for guild ${guild.id}`, "warn");
-    await me.voice.setChannel(null);
-    await wait(waitMs);
-    await me.voice.setChannel(channel.id);
-    await waitForChannel(guild, channel.id);
+  // Prefer the player the manager currently knows about; callers may hold a
+  // stale reference after an earlier rebuild.
+  const source = manager.players.get(guildId) || player;
+  const current = source?.queue?.current || null;
+  const upcoming = source?.queue ? Array.from(source.queue) : [];
+  const position = Number(source?.shoukaku?.position) || 0;
+  const wasActive = Boolean(source?.playing || source?.paused);
+  const wasPaused = Boolean(source?.paused);
+  const volume = Math.max(0, Math.min(100, Math.round(Number(source?.volume) || 80)));
+  const textId = source?.textId || null;
+  const loop = source?.loop || "none";
+  const savedData = source?.data instanceof Map ? new Map(source.data) : new Map();
 
-    let connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
-
-    // If the channel is pinned to a voice region the node cannot reach, reset it
-    // to automatic and try one more fresh session.
-    if (!connected && channel.rtcRegion) {
+  const rebuild = async () => {
+    const existing = manager.players.get(guildId);
+    if (existing) {
       try {
-        await channel.setRTCRegion(null, "Vybe: reset voice region after failed reconnect");
-        client?.logger?.log?.(`[VoiceGuard] Reset voice region for guild ${guild.id} to automatic`, "warn");
-        await wait(1000);
-        await me.voice.setChannel(null);
-        await wait(waitMs);
-        await me.voice.setChannel(channel.id);
-        await waitForChannel(guild, channel.id);
-        connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
-      } catch (regionError) {
-        client?.logger?.log?.(`[VoiceGuard] Voice region reset failed: ${regionError.message}`, "error");
+        await existing.destroy();
+      } catch (error) {
+        log(`Could not destroy the stale player: ${error.message}`, "warn");
+        manager.players.delete(guildId);
       }
     }
 
-    // Leaving can close Lavalink's voice socket and stop the track. Resume it
-    // only if the same track is still current, so we never replay an old song.
-    if (track && wasPlaying && player.queue?.current === track && !player.playing) {
+    await wait(waitMs);
+
+    const fresh = await manager.createPlayer({
+      guildId,
+      voiceId,
+      textId: textId || voiceId,
+      volume,
+      deaf: true,
+    });
+
+    if (fresh?.data instanceof Map) {
+      for (const [key, value] of savedData) {
+        if (key !== "voiceGuardReconnecting") fresh.data.set(key, value);
+      }
+      fresh.data.set("voiceGuardReconnecting", true);
+    }
+
+    if (loop && loop !== "none" && typeof fresh.setLoop === "function") {
       try {
-        await player.play(track, { replaceCurrent: true });
-        if (position > 1000) {
+        fresh.setLoop(loop);
+      } catch {
+        // Loop mode is cosmetic; keep the voice recovery going.
+      }
+    }
+
+    for (const track of upcoming) {
+      fresh.queue?.add?.(track);
+    }
+
+    return fresh;
+  };
+
+  reconnectingGuilds.add(guildId);
+  try {
+    log(`Rebuilding the voice player for guild ${guildId} (fresh Discord voice session)`, "warn");
+
+    let fresh = await rebuild();
+    let connected = await waitForVoiceLink(fresh, { attempts: pingAttempts, delay: pingDelay });
+
+    // If the channel is pinned to a voice region the node cannot reach, reset
+    // it to automatic and rebuild once more.
+    if (!connected && channel.rtcRegion && typeof channel.setRTCRegion === "function") {
+      try {
+        await channel.setRTCRegion(null, "Vybe: reset voice region after failed reconnect");
+        log(`Reset the voice region for guild ${guildId} to automatic`, "warn");
+        fresh = await rebuild();
+        connected = await waitForVoiceLink(fresh, { attempts: pingAttempts, delay: pingDelay });
+      } catch (regionError) {
+        log(`Voice region reset failed: ${regionError.message}`, "error");
+      }
+    }
+
+    // Only resume when playback was actually in progress. If the player was
+    // idle (e.g. the previous track already ended) we leave the queue alone so
+    // the caller can start the track it is about to add.
+    if (current && wasActive) {
+      try {
+        await fresh.play(current, { replaceCurrent: true });
+        if (position > 1000 && typeof fresh.shoukaku?.seekTo === "function") {
           try {
-            await player.shoukaku?.seekTo?.(position);
+            await fresh.shoukaku.seekTo(position);
           } catch {
             // Live streams are not seekable.
           }
         }
-        client?.logger?.log?.(`[VoiceGuard] Resumed "${track.title}" after reconnect`, "log");
+        if (wasPaused && typeof fresh.pause === "function") {
+          try {
+            fresh.pause(true);
+          } catch {
+            // Ignore; the voice link is the priority.
+          }
+        }
+        log(`Resumed "${current.title}" after the reconnect`, "log");
       } catch (resumeError) {
-        client?.logger?.log?.(`[VoiceGuard] Could not resume track after reconnect: ${resumeError.message}`, "error");
+        log(`Could not resume the track after reconnect: ${resumeError.message}`, "error");
       }
     }
 
-    client?.logger?.log?.(
+    connected = await waitForVoiceLink(fresh, { attempts: pingAttempts, delay: pingDelay });
+
+    log(
       connected
-        ? `[VoiceGuard] Full reconnect restored the voice link for guild ${guild.id} (${player?.shoukaku?.ping}ms)`
-        : `[VoiceGuard] Full reconnect did not restore the voice link for guild ${guild.id}`,
+        ? `Voice link restored for guild ${guildId} (${fresh?.shoukaku?.ping}ms)`
+        : `Voice link is still down for guild ${guildId} after a full rebuild`,
       connected ? "log" : "error"
     );
-    return connected;
+
+    return { connected, player: fresh };
   } catch (error) {
-    client?.logger?.log?.(`[VoiceGuard] Full voice reconnect failed: ${error.message}`, "error");
-    return false;
+    log(`Full voice reconnect failed: ${error.message}`, "error");
+    return { connected: false, player: manager.players.get(guildId) || player || null };
   } finally {
-    // AutoDestroy's leave handler checks this flag; keep it set long enough for
-    // the gateway event to arrive, then clear it.
-    const timer = setTimeout(() => player?.data?.delete("voiceGuardReconnecting"), 5000);
+    // Keep the guard set long enough for the gateway leave event to arrive,
+    // then clear it so normal AutoDestroy behaviour resumes.
+    const timer = setTimeout(() => reconnectingGuilds.delete(guildId), 8000);
     timer?.unref?.();
   }
+}
+
+// Ensures the bot is inside the requested channel and Lavalink has a live
+// voice link. Rebuilds the player when either is missing. Safe to call before
+// playing a track so audio never goes to a dead link.
+async function ensureVoiceReady(client, guild, player, channel, {
+  settleMs = 1200,
+  waitMs = 1000,
+  pingAttempts = 16,
+  pingDelay = 500,
+  joinAttempts = 4,
+  joinDelay = 500,
+} = {}) {
+  if (!guild || !channel) {
+    return { ok: false, player: player || null, actions: ["Voice channel is unavailable."], me: null };
+  }
+
+  const actions = [];
+  let active = player;
+  let me = await fetchMe(guild);
+  if (!me) me = await waitForVoiceState(guild);
+
+  // If the voice state cannot be read (member not cached), do not destroy a
+  // possibly healthy player. The caller can still play; the post-play audit
+  // will report anything that is actually wrong.
+  if (!me?.voice) {
+    return { ok: true, skipped: true, player: active, actions, me };
+  }
+
+  // A join may already be in flight; give the gateway a moment before deciding
+  // it failed so we do not destroy a connection that is about to come up.
+  if (me?.voice?.channelId !== channel.id) {
+    me = await waitForChannel(guild, channel.id, { attempts: joinAttempts, delay: joinDelay });
+  }
+
+  const inChannel = me?.voice?.channelId === channel.id;
+  const linkDown = active?.shoukaku ? !isLavalinkConnected(active) : false;
+  // null means "not rebuilt, trust the in-memory state"; true/false is the
+  // authoritative result of the rebuild.
+  let linkLive = null;
+
+  if (!inChannel || linkDown) {
+    if (!active) {
+      try {
+        await me?.voice?.setChannel?.(channel.id);
+        actions.push("Joined the voice channel.");
+        me = await waitForChannel(guild, channel.id);
+      } catch (error) {
+        actions.push(`Could not join the voice channel: ${error.message}`);
+      }
+    } else {
+      const result = await forceVoiceReconnect(client, guild, active, channel, {
+        waitMs,
+        pingAttempts,
+        pingDelay,
+      });
+      active = result.player || active;
+      linkLive = Boolean(result.connected);
+      actions.push(result.connected
+        ? "Rebuilt the voice connection."
+        : "The voice connection could not be rebuilt.");
+      me = await fetchMe(guild);
+    }
+  }
+
+  if (actions.length > 0 && settleMs > 0) await wait(settleMs);
+  me = await fetchMe(guild);
+
+  const ok = me?.voice?.channelId === channel.id &&
+    (linkLive !== null ? linkLive : (!active?.shoukaku || isLavalinkConnected(active)));
+
+  return { ok, player: active, actions, me, linkLive };
 }
 
 // Runs before the player joins: blocks the command with a precise reason when
@@ -234,34 +424,18 @@ async function prepareVoice(client, guild, channel) {
 
 // Runs after playback starts: fixes the silent-but-playing cases that can only
 // be detected once the bot is actually inside the channel.
-async function ensureAudible(client, guild, player, channel, {
-  settleMs = 900,
-  pingAttempts = 4,
-  pingDelay = 500,
-} = {}) {
-  if (!guild || !channel) return { ok: false, issues: ["Voice channel is unavailable."], actions: [] };
-
-  const actions = [];
-  let me = await fetchMe(guild);
-
-  // A fresh join updates the voice state asynchronously; poll briefly so stage
-  // promotion and unmuting still run once the gateway catches up.
-  if (!me?.voice) me = await waitForVoiceState(guild);
-
-  // Without a voice state there is nothing reliable to audit yet; skipping keeps
-  // playback working instead of emitting a false "not connected" warning.
-  if (!me?.voice) return { ok: true, issues: [], actions, skipped: true };
-
-  if (me.voice.channelId !== channel.id) {
-    try {
-      player?.setVoiceChannel?.(channel.id);
-      actions.push("Asked the bot to join the voice channel.");
-      // Wait for the move to land so unmute/stage fixes target the right channel.
-      me = await waitForChannel(guild, channel.id);
-    } catch {
-      // The player may already be destroyed; the report below will explain it.
-    }
+async function ensureAudible(client, guild, player, channel, opts = {}) {
+  if (!guild || !channel) {
+    return { ok: false, issues: ["Voice channel is unavailable."], actions: [], player };
   }
+
+  const ready = await ensureVoiceReady(client, guild, player, channel, opts);
+  if (ready.skipped) {
+    return { ok: true, issues: [], actions: [...ready.actions], player: ready.player, skipped: true };
+  }
+  const actions = [...ready.actions];
+  let active = ready.player;
+  let me = ready.me || await fetchMe(guild);
 
   if (me?.voice?.serverMute) {
     const unmuted = await setServerMute(guild, false);
@@ -273,48 +447,33 @@ async function ensureAudible(client, guild, player, channel, {
     actions.push(promoted ? "Promoted the bot to stage speaker." : "Could not promote the bot to stage speaker.");
   }
 
-  if (settleMs > 0) await wait(settleMs);
   me = await fetchMe(guild);
 
   const issues = [];
   if (me?.voice?.channelId !== channel.id) issues.push("The bot is not connected to the requested voice channel.");
   if (me?.voice?.serverMute) issues.push("The bot is server-muted.");
   if (isStageChannel(channel) && me?.voice?.suppress) issues.push("The bot is an audience member in this stage channel.");
-  if (player && Number(player.volume) === 0) issues.push("The player volume is 0%.");
-
-  // A dead Lavalink voice link is the classic "says playing, no audio" state.
-  // Re-sending op 4 for the same channel gives Discord a fresh voice token,
-  // which Shoukaku forwards to Lavalink without the bot leaving the channel.
-  if (player?.shoukaku && (player.playing || player.queue?.current) && !isLavalinkConnected(player)) {
-    let connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
-    if (!connected) {
-      try {
-        player.setVoiceChannel(channel.id);
-        actions.push("Refreshed the Lavalink voice session.");
-      } catch {
-        // Reported below if the refresh did not take.
-      }
-      connected = await waitForLavalink(player, { attempts: pingAttempts * 2, delay: pingDelay });
-    }
-    if (!connected) {
-      connected = await forceVoiceReconnect(client, guild, player, channel);
-      actions.push(connected ? "Forced a full voice reconnect." : "Full voice reconnect did not restore the voice link.");
-    }
-    if (!connected) issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
+  if (active && Number(active.volume) === 0) issues.push("The player volume is 0%.");
+  if (ready.linkLive === false || (active?.shoukaku && !isLavalinkConnected(active))) {
+    issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
   }
 
-  return { ok: issues.length === 0, issues, actions };
+  return { ok: issues.length === 0, issues, actions, player: active };
 }
 
 module.exports = {
   describeVoiceProblem,
   ensureAudible,
+  ensureVoiceReady,
+  fetchLavalinkState,
   forceVoiceReconnect,
   isLavalinkConnected,
   isStageChannel,
+  isVoiceGuardReconnecting,
   prepareVoice,
   promoteStageSpeaker,
   readVoiceState,
   setServerMute,
   voiceDiagnostics,
+  waitForVoiceLink,
 };

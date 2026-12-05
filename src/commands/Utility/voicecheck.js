@@ -5,7 +5,12 @@ const {
   TextDisplayBuilder,
 } = require("discord.js");
 const { State } = require("shoukaku").Constants;
-const { isLavalinkConnected, isStageChannel, voiceDiagnostics } = require("../../utils/voiceGuard");
+const {
+  fetchLavalinkState,
+  isLavalinkConnected,
+  isStageChannel,
+  voiceDiagnostics,
+} = require("../../utils/voiceGuard");
 
 const OK = "✅";
 const BAD = "❌";
@@ -18,18 +23,27 @@ function channelLabel(id) {
   return id ? `<#${id}>` : "Not connected";
 }
 
-function buildReport(client, guild, member) {
+async function buildReport(client, guild, member) {
   const player = client.manager.players.get(guild.id);
   const playerChannel = player?.voiceId ? guild.channels.cache.get(player.voiceId) : null;
   const memberChannel = member?.voice?.channel || null;
   const channel = playerChannel || memberChannel;
   const me = guild.members.me;
 
+  const lavalinkState = player ? await fetchLavalinkState(player) : null;
+  const restConnected = typeof lavalinkState?.state?.connected === "boolean"
+    ? lavalinkState.state.connected
+    : null;
+  const linkDown = Boolean(player) && (restConnected === false || !isLavalinkConnected(player));
+
   const diagnostics = channel
     ? voiceDiagnostics({ guild, channel, player, me })
     : { state: null, issues: ["No voice channel is selected."], ok: false };
 
   const issues = [...diagnostics.issues];
+  if (linkDown && !issues.some((issue) => /voice gateway/i.test(issue))) {
+    issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
+  }
   if (member?.voice?.channelId && channel?.id && member.voice.channelId !== channel.id) {
     issues.push(`You are in <#${member.voice.channelId}>, but the bot is playing in <#${channel.id}>.`);
   }
@@ -37,7 +51,9 @@ function buildReport(client, guild, member) {
 
   const node = player?.shoukaku?.node;
   const nodeState = node?.state === State.CONNECTED ? "Connected" : String(node?.state || "Not connected");
-  const ping = Number(player?.shoukaku?.ping);
+  const ping = restConnected === true && Number.isFinite(Number(lavalinkState?.state?.ping))
+    ? Number(lavalinkState.state.ping)
+    : Number(player?.shoukaku?.ping);
   const playerState = !player
     ? "No player"
     : player.paused
@@ -50,9 +66,9 @@ function buildReport(client, guild, member) {
   const channelType = !channel ? "—" : isStageChannel(channel) ? "Stage" : "Voice";
   const voiceLink = !player
     ? "—"
-    : isLavalinkConnected(player)
-      ? (Number.isFinite(ping) ? `${ping}ms` : "Connected")
-      : "Disconnected";
+    : linkDown
+      ? "Disconnected"
+      : (Number.isFinite(ping) ? `${ping}ms` : "Connected");
 
   const overview = new TextDisplayBuilder().setContent(
     `### ${client.emoji.music} Voice check\n` +
@@ -113,14 +129,14 @@ module.exports = {
 
   async slashExecute(interaction, client) {
     return interaction.reply({
-      components: [buildReport(client, interaction.guild, interaction.member)],
+      components: [await buildReport(client, interaction.guild, interaction.member)],
       flags: MessageFlags.IsComponentsV2,
     });
   },
 
   async execute(message, args, client) {
     return message.reply({
-      components: [buildReport(client, message.guild, message.member)],
+      components: [await buildReport(client, message.guild, message.member)],
       flags: MessageFlags.IsComponentsV2,
     });
   },

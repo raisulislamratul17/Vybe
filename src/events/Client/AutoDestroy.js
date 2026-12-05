@@ -13,11 +13,18 @@ const {
   ComponentType
 } = require("discord.js");
 const TwoFourSeven = require("../../schema/247");
+const { isVoiceGuardReconnecting } = require("../../utils/voiceGuard");
 
 module.exports = {
   name: "voiceStateUpdate",
   run: async (client, oldState, newState) => {
     const guildId = newState.guild.id;
+
+    // The voice guard deliberately destroys/recreates the player to obtain a
+    // fresh voice session. Ignore every voice-state event during that window so
+    // AutoDestroy does not pause, destroy, or 24/7-rejoin the player mid-fix.
+    if (isVoiceGuardReconnecting(guildId)) return;
+
     const player = client.manager.players?.get(guildId);
     const guild = client.guilds.cache.get(guildId)
 

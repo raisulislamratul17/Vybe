@@ -58,6 +58,10 @@ class VoiceHealthMonitor {
                 return;
             }
 
+            // A previous recovery may have rebuilt the player. Always audit the
+            // player the manager currently holds, not the captured reference.
+            player = currentPlayer;
+
             const guild = this.client.guilds.cache.get(player.guildId);
             if (!guild) {
                 this.stopMonitoring(player.guildId);
@@ -72,6 +76,19 @@ class VoiceHealthMonitor {
 
             const botMember = guild.members.cache.get(this.client.user.id);
             if (!botMember?.voice?.channelId) {
+
+                // The player still has music but the bot is no longer in the
+                // channel: rebuild the voice session instead of giving up.
+                if (player.playing || player.queue?.current) {
+                    this.client.logger?.log(
+                        `[VoiceHealth] Bot left the voice channel for guild ${player.guildId}, rebuilding`,
+                        'warn'
+                    );
+                    const result = await forceVoiceReconnect(
+                        this.client, guild, player, voiceChannel
+                    );
+                    if (result.connected) return;
+                }
 
                 const TwoFourSeven = require('../schema/247');
                 const twoFourSeven = await TwoFourSeven.findOne({ Guild: player.guildId });
@@ -201,14 +218,15 @@ class VoiceHealthMonitor {
                     'warn'
                 );
                 try {
-                    const connected = await forceVoiceReconnect(
+                    const result = await forceVoiceReconnect(
                         this.client, guild, player, voiceChannel
                     );
+                    player = result.player || player;
                     this.client.logger?.log(
-                        connected
+                        result.connected
                             ? `[VoiceHealth] Voice link restored for guild ${player.guildId}`
                             : `[VoiceHealth] Voice link still down for guild ${player.guildId}`,
-                        connected ? 'log' : 'error'
+                        result.connected ? 'log' : 'error'
                     );
                 } catch (refreshError) {
                     this.client.logger?.log(

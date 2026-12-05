@@ -4,9 +4,11 @@ const { ChannelType, PermissionsBitField } = require("discord.js");
 const {
   describeVoiceProblem,
   ensureAudible,
+  ensureVoiceReady,
   forceVoiceReconnect,
   isLavalinkConnected,
   isStageChannel,
+  isVoiceGuardReconnecting,
   prepareVoice,
   readVoiceState,
   voiceDiagnostics,
@@ -64,6 +66,94 @@ function fakeGuild({
   };
 }
 
+function makePlayer({
+  guildId = "111111111111111111",
+  voiceId = "222222222222222222",
+  textId = "text",
+  ping = 35,
+  volume = 80,
+  playing = false,
+  paused = false,
+  current = null,
+  queue = [],
+  data = new Map(),
+  position = 0,
+} = {}) {
+  const upcoming = [...queue];
+  const player = {
+    guildId,
+    voiceId,
+    textId,
+    volume,
+    playing,
+    paused,
+    loop: "none",
+    data,
+    destroyed: false,
+    queue: Object.assign(upcoming, {
+      current,
+      add(track) {
+        upcoming.push(track);
+      },
+    }),
+    shoukaku: {
+      ping,
+      position,
+      node: null,
+      seekTo: async () => {},
+    },
+    async destroy() {
+      player.destroyed = true;
+    },
+    async play() {
+      player.playing = true;
+    },
+    pause(value = true) {
+      player.paused = value;
+    },
+    setLoop(value) {
+      player.loop = value;
+    },
+    setVoiceChannel(id) {
+      player.voiceId = id;
+    },
+  };
+  return player;
+}
+
+function fakeClient(guild, { freshPing = 35 } = {}) {
+  const players = new Map();
+  const created = [];
+  const manager = {
+    players,
+    async createPlayer(options) {
+      const fresh = makePlayer({
+        guildId: options.guildId,
+        voiceId: options.voiceId,
+        textId: options.textId,
+        ping: freshPing,
+        volume: options.volume ?? 80,
+      });
+      created.push({ options, player: fresh });
+      players.set(options.guildId, fresh);
+      // Simulate the gateway completing the voice join.
+      if (guild?.members?.me?.voice) guild.members.me.voice.channelId = options.voiceId;
+      return fresh;
+    },
+  };
+  const client = { manager, logger: { log() {} } };
+  return { client, manager, created };
+}
+
+const FAST = {
+  settleMs: 0,
+  waitMs: 0,
+  pingAttempts: 1,
+  pingDelay: 0,
+  joinAttempts: 1,
+  joinDelay: 0,
+};
+
 test("channel-level Speak denial is reported even when guild permissions pass", () => {
   const channel = fakeVoiceChannel({ canSpeak: false });
   const guild = fakeGuild();
@@ -93,9 +183,9 @@ test("stage channels are detected and diagnosed as audience members", () => {
 test("ensureAudible promotes the bot to stage speaker and clears server mute", async () => {
   const channel = fakeVoiceChannel({ type: ChannelType.GuildStageVoice });
   const guild = fakeGuild({ serverMute: true, suppress: true });
-  const player = { volume: 80, setVoiceChannel() {} };
+  const player = makePlayer({ volume: 80 });
 
-  const result = await ensureAudible({}, guild, player, channel, { settleMs: 0 });
+  const result = await ensureAudible({}, guild, player, channel, FAST);
 
   assert.equal(guild.members.me.voice.serverMute, false);
   assert.equal(guild.members.me.voice.suppress, false);
@@ -107,7 +197,7 @@ test("ensureAudible promotes the bot to stage speaker and clears server mute", a
 test("voiceDiagnostics flags a dead Lavalink voice link (ping -1)", () => {
   const channel = fakeVoiceChannel();
   const guild = fakeGuild();
-  const player = { volume: 80, shoukaku: { ping: -1 } };
+  const player = makePlayer({ ping: -1 });
 
   const diagnostics = voiceDiagnostics({ guild, channel, player });
 
@@ -115,103 +205,81 @@ test("voiceDiagnostics flags a dead Lavalink voice link (ping -1)", () => {
   assert.ok(diagnostics.issues.some((issue) => /voice gateway/i.test(issue)));
 });
 
-test("ensureAudible refreshes a dead Lavalink voice link without leaving the channel", async () => {
+test("ensureAudible rebuilds the player when the Lavalink voice link is dead", async () => {
   const channel = fakeVoiceChannel();
   const guild = fakeGuild();
-  let refreshes = 0;
-  const player = {
-    volume: 80,
-    playing: true,
-    queue: { current: { title: "Song" } },
-    shoukaku: { ping: -1 },
-    setVoiceChannel() {
-      refreshes += 1;
-      player.shoukaku.ping = 42;
-    },
-  };
+  const { client, created } = fakeClient(guild, { freshPing: 42 });
+  const player = makePlayer({ ping: -1, playing: true, current: { title: "Song" } });
 
-  const result = await ensureAudible({}, guild, player, channel, {
-    settleMs: 0,
-    pingAttempts: 1,
-    pingDelay: 0,
-  });
+  const result = await ensureAudible(client, guild, player, channel, FAST);
 
-  assert.equal(refreshes, 1);
-  assert.equal(isLavalinkConnected(player), true);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].options.voiceId, channel.id);
+  assert.equal(result.player.shoukaku.ping, 42);
   assert.equal(result.ok, true, result.issues.join(", "));
-  assert.ok(result.actions.some((action) => /Lavalink voice session/i.test(action)));
+  assert.ok(result.actions.some((action) => /rebuilt/i.test(action)));
 });
 
-test("ensureAudible reports when the Lavalink voice link stays down", async () => {
+test("ensureAudible reports when the rebuilt voice link stays down", async () => {
   const channel = fakeVoiceChannel();
   const guild = fakeGuild();
-  let refreshes = 0;
-  const player = {
-    volume: 80,
-    playing: true,
-    queue: { current: { title: "Song" } },
-    shoukaku: { ping: -1 },
-    setVoiceChannel() {
-      refreshes += 1;
-    },
-  };
+  const { client, created } = fakeClient(guild, { freshPing: -1 });
+  const player = makePlayer({ ping: -1, playing: true, current: { title: "Song" } });
 
-  const result = await ensureAudible({}, guild, player, channel, {
-    settleMs: 0,
-    pingAttempts: 1,
-    pingDelay: 0,
-  });
+  const result = await ensureAudible(client, guild, player, channel, FAST);
 
-  assert.equal(refreshes, 1);
+  assert.equal(created.length, 1);
   assert.equal(result.ok, false);
   assert.ok(result.issues.some((issue) => /voice gateway/i.test(issue)));
 });
 
-test("forceVoiceReconnect leaves and rejoins to create a fresh voice session", async () => {
-  const channel = {
-    id: "222222222222222222",
-    rtcRegion: null,
-    setRTCRegion: async () => {},
-  };
+test("forceVoiceReconnect destroys and recreates the player for a fresh voice session", async () => {
+  const channel = fakeVoiceChannel();
   const guild = fakeGuild();
-  const calls = [];
-  const player = {
-    playing: true,
-    queue: { current: { title: "Song" } },
-    data: new Map(),
-    shoukaku: { ping: -1, position: 5000, seekTo: async () => {} },
-    play: async () => {
-      player.playing = true;
-    },
-  };
-  guild.members.me.voice.setChannel = async (id) => {
-    calls.push(id);
-    guild.members.me.voice.channelId = id;
-    if (id) player.shoukaku.ping = 35;
-  };
+  const { client, manager, created } = fakeClient(guild);
+  const player = makePlayer({ ping: -1, playing: true, current: { title: "Song" } });
+  manager.players.set(guild.id, player);
 
-  const connected = await forceVoiceReconnect(
-    { logger: { log() {} } },
-    guild,
-    player,
-    channel,
-    { waitMs: 0, pingAttempts: 1, pingDelay: 0 }
-  );
+  const result = await forceVoiceReconnect(client, guild, player, channel, {
+    waitMs: 0,
+    pingAttempts: 1,
+    pingDelay: 0,
+  });
 
-  assert.equal(connected, true);
-  assert.deepEqual(calls, [null, channel.id]);
-  assert.equal(player.data.get("voiceGuardReconnecting"), true);
+  assert.equal(player.destroyed, true);
+  assert.equal(created.length, 1);
+  assert.equal(result.connected, true);
+  assert.equal(result.player, created[0].player);
+  assert.equal(result.player.data.get("voiceGuardReconnecting"), true);
+  assert.equal(isVoiceGuardReconnecting(guild.id), true);
 });
 
-test("ensureAudible reports when the bot is stuck in another channel", async () => {
+test("forceVoiceReconnect recovers when the bot is not in any voice channel", async () => {
+  const channel = fakeVoiceChannel();
+  const guild = fakeGuild({ channelId: null });
+  const { client, created } = fakeClient(guild);
+  const player = makePlayer({ ping: -1, playing: false, current: null });
+
+  const result = await forceVoiceReconnect(client, guild, player, channel, {
+    waitMs: 0,
+    pingAttempts: 1,
+    pingDelay: 0,
+  });
+
+  assert.equal(created.length, 1);
+  assert.equal(result.connected, true);
+  assert.equal(guild.members.me.voice.channelId, channel.id);
+});
+
+test("ensureVoiceReady rebuilds when the bot is stuck in another channel", async () => {
   const channel = fakeVoiceChannel();
   const guild = fakeGuild({ channelId: "333333333333333333" });
-  let movedTo = null;
-  const player = { volume: 80, setVoiceChannel: (id) => { movedTo = id; } };
+  const { client, created } = fakeClient(guild);
+  const player = makePlayer({ ping: 35, playing: true, current: { title: "Song" } });
 
-  const result = await ensureAudible({}, guild, player, channel, { settleMs: 0 });
+  const result = await ensureVoiceReady(client, guild, player, channel, FAST);
 
-  assert.equal(movedTo, channel.id);
-  assert.equal(result.ok, false);
-  assert.ok(result.issues.some((issue) => /not connected to the requested voice channel/.test(issue)));
+  assert.equal(created.length, 1);
+  assert.equal(guild.members.me.voice.channelId, channel.id);
+  assert.equal(result.ok, true);
 });

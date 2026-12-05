@@ -213,7 +213,8 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
   });
 
   collector.on("collect", async (interaction) => {
-    if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== player.voiceId) {
+    const active = client.manager.players.get(player.guildId) || player;
+    if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== active.voiceId) {
       return interaction.reply({ content: `**${client.emoji.warn} You must be in my voice channel to use this.**`, flags: MessageFlags.Ephemeral });
     }
 
@@ -224,8 +225,8 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
 
     try {
       let trackIndex = -1;
-      if (player && player.queue) {
-        trackIndex = player.queue.findIndex((t) => t.identifier === identifier);
+      if (active && active.queue) {
+        trackIndex = active.queue.findIndex((t) => t.identifier === identifier);
       }
 
       if (trackIndex === -1) {
@@ -233,13 +234,13 @@ function attachQueueActionCollector({ replyMsg, player, client, userId }) {
         return;
       }
 
-      const queueTrack = player.queue[trackIndex];
+      const queueTrack = active.queue[trackIndex];
 
       if (action === "remove") {
-        player.queue.splice(trackIndex, 1);
+        active.queue.splice(trackIndex, 1);
       } else if (action === "playnext") {
-        player.queue.splice(trackIndex, 1);
-        player.queue.unshift(queueTrack);
+        active.queue.splice(trackIndex, 1);
+        active.queue.unshift(queueTrack);
       } else {
         return;
       }
@@ -483,6 +484,19 @@ module.exports = {
         if (player.textId !== interaction.channel.id) {
           player.textId = interaction.channel.id;
         }
+      }
+
+      // Repair a dead voice link before sending the track to Lavalink. A stale
+      // Shoukaku connection would otherwise accept the track and stay silent.
+      const voiceReady = await require("../../utils/voiceGuard").ensureVoiceReady(
+        client, interaction.guild, player, channel
+      );
+      player = voiceReady.player || player;
+      if (voiceReady.actions?.length) {
+        client.logger?.log?.(
+          `[VoiceGuard] preflight guild ${interaction.guild.id}: ${voiceReady.actions.join(" | ")}`,
+          voiceReady.ok ? "debug" : "warn"
+        );
       }
 
       let searchResult;
@@ -870,6 +884,18 @@ module.exports = {
         }
       }
 
+      // Repair a dead voice link before sending the track to Lavalink.
+      const voiceReady = await require("../../utils/voiceGuard").ensureVoiceReady(
+        client, message.guild, player, channel
+      );
+      player = voiceReady.player || player;
+      if (voiceReady.actions?.length) {
+        client.logger?.log?.(
+          `[VoiceGuard] preflight guild ${message.guild.id}: ${voiceReady.actions.join(" | ")}`,
+          voiceReady.ok ? "debug" : "warn"
+        );
+      }
+
       const currentQueueSize = player.queue.size;
       const isPlaying = player.playing || player.paused;
       let addedTracks = [];
@@ -1139,7 +1165,8 @@ module.exports = {
           });
 
           collector.on('collect', async (interaction) => {
-            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== player.voiceId) {
+            const active = client.manager.players.get(player.guildId) || player;
+            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== active.voiceId) {
               return interaction.reply({ content: `**${client.emoji.warn} You must be in my voice channel to use this.**`, flags: MessageFlags.Ephemeral });
             }
 
@@ -1151,13 +1178,13 @@ module.exports = {
             if (action === 'remove') {
               try {
                 let trackIndex = -1;
-                if (player && player.queue) {
-                  trackIndex = player.queue.findIndex(t => t.identifier === identifier);
+                if (active && active.queue) {
+                  trackIndex = active.queue.findIndex(t => t.identifier === identifier);
                 }
 
                 if (trackIndex !== -1) {
-                  const removedTrack = player.queue[trackIndex];
-                  player.queue.splice(trackIndex, 1);
+                  const removedTrack = active.queue[trackIndex];
+                  active.queue.splice(trackIndex, 1);
 
                   const updatedDisplay = new TextDisplayBuilder()
                     .setContent(`**${client.emoji.check} Removed [${removedTrack.title}](${removedTrack.uri}) from queue.**`);
@@ -1182,14 +1209,14 @@ module.exports = {
             } else if (action === 'playnext') {
               try {
                 let trackIndex = -1;
-                if (player && player.queue) {
-                  trackIndex = player.queue.findIndex(t => t.identifier === identifier);
+                if (active && active.queue) {
+                  trackIndex = active.queue.findIndex(t => t.identifier === identifier);
                 }
 
                 if (trackIndex !== -1) {
-                  const trackToMove = player.queue[trackIndex];
-                  player.queue.splice(trackIndex, 1);
-                  player.queue.unshift(trackToMove);
+                  const trackToMove = active.queue[trackIndex];
+                  active.queue.splice(trackIndex, 1);
+                  active.queue.unshift(trackToMove);
 
                   const updatedDisplay = new TextDisplayBuilder()
                     .setContent(`**${client.emoji.check} Moved [${trackToMove.title}](${trackToMove.uri}) to next in queue.**`);
