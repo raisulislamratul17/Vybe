@@ -7,10 +7,12 @@ const {
 const { State } = require("shoukaku").Constants;
 const {
   fetchLavalinkState,
+  fetchNodeInfo,
   isLavalinkConnected,
   isStageChannel,
   voiceDiagnostics,
 } = require("../../utils/voiceGuard");
+const { nodeVersion, supportsDave } = require("../../utils/lavalinkVersion");
 
 const OK = "✅";
 const BAD = "❌";
@@ -31,6 +33,9 @@ async function buildReport(client, guild, member) {
   const me = guild.members.me;
 
   const lavalinkState = player ? await fetchLavalinkState(player) : null;
+  const nodeInfo = player ? await fetchNodeInfo(player) : null;
+  const version = nodeVersion(nodeInfo);
+  const dave = supportsDave(nodeInfo);
   const restConnected = typeof lavalinkState?.state?.connected === "boolean"
     ? lavalinkState.state.connected
     : null;
@@ -41,6 +46,11 @@ async function buildReport(client, guild, member) {
     : { state: null, issues: ["No voice channel is selected."], ok: false };
 
   const issues = [...diagnostics.issues];
+  if (dave === false) {
+    issues.push(
+      `The Lavalink node (${version || "unknown"}) is older than v4.2.0 and cannot join DAVE/E2EE voice channels.`
+    );
+  }
   if (linkDown && !issues.some((issue) => /voice gateway/i.test(issue))) {
     issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
   }
@@ -50,7 +60,9 @@ async function buildReport(client, guild, member) {
   const ok = issues.length === 0;
 
   const node = player?.shoukaku?.node;
-  const nodeState = node?.state === State.CONNECTED ? "Connected" : String(node?.state || "Not connected");
+  const nodeState = node?.state === State.CONNECTED
+    ? `Connected${version ? ` · v${version}` : ""}`
+    : String(node?.state || "Not connected");
   const ping = restConnected === true && Number.isFinite(Number(lavalinkState?.state?.ping))
     ? Number(lavalinkState.state.ping)
     : Number(player?.shoukaku?.ping);

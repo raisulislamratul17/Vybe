@@ -8,7 +8,7 @@ function managerFixture(resolver, savedVolume = 35) {
   const { LoadType, Constants } = require("shoukaku");
   let options;
   class Manager {
-    constructor() { this.shoukaku = { on() {}, nodes: new Map([
+    constructor() { this.shoukaku = { options: {}, on() {}, nodes: new Map([
       ["offline", { name: "offline", state: Constants.State.DISCONNECTED, rest: { resolve: () => { throw new Error("Offline node used"); } } }],
       ["online", { name: "online", state: Constants.State.CONNECTED, rest: { resolve: resolver } }],
     ]) }; }
@@ -19,6 +19,7 @@ function managerFixture(resolver, savedVolume = 35) {
     if (name === "shoukaku") return { LoadType, Constants, Connectors: { DiscordJS: class {} } };
     if (name === "../schema/prefix") return { findOne: () => ({ lean: async () => ({ Volume: savedVolume }) }) };
     if (name === "../utils/lavalinkSessionRecovery") return require("../src/utils/lavalinkSessionRecovery");
+    if (name === "../utils/lavalinkVersion") return require("../src/utils/lavalinkVersion");
     throw new Error(`Unexpected require ${name}`);
   } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/loaders/loadPlayerManager.js"), "utf8"), context);

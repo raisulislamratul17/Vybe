@@ -79,6 +79,26 @@ async function waitForVoiceLink(player, { attempts = 16, delay = 500 } = {}) {
   return Number(player.shoukaku.ping) >= 0;
 }
 
+// Node metadata (version, sources) used to detect DAVE/E2EE support.
+async function fetchNodeInfo(player, timeoutMs = 5000) {
+  const rest = player?.shoukaku?.node?.rest;
+  if (!rest?.getLavalinkInfo) return null;
+
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+    timer?.unref?.();
+  });
+
+  try {
+    return await Promise.race([rest.getLavalinkInfo(), timeout]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function readVoiceState(guild, channel, me = guild?.members?.me ?? null) {
   const permissions = me && typeof channel?.permissionsFor === "function"
     ? channel.permissionsFor(me)
@@ -466,6 +486,7 @@ module.exports = {
   ensureAudible,
   ensureVoiceReady,
   fetchLavalinkState,
+  fetchNodeInfo,
   forceVoiceReconnect,
   isLavalinkConnected,
   isStageChannel,

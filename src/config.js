@@ -32,6 +32,36 @@ function parseList(value) {
 const discordClientId = process.env.DISCORD_CLIENT_ID || "";
 const supportServerUrl = process.env.SUPPORT_SERVER_URL || "";
 
+function buildNodes() {
+    const nodes = [
+        {
+            name: process.env.LAVALINK_NAME || "Main Node",
+            url: process.env.LAVALINK_URL || "localhost:2333",
+            auth: process.env.LAVALINK_PASSWORD || "youshallnotpass",
+            secure: parseBoolean(process.env.LAVALINK_SECURE)
+        }
+    ];
+
+    // Discord DAVE (E2EE) voice needs Lavalink >= 4.2.0. A legacy node can
+    // accept tracks and report "playing" while never joining the voice
+    // gateway, so keep a known DAVE-capable node available as a fallback.
+    // Set LAVALINK_DAVE_FALLBACK=false to disable it.
+    if (process.env.LAVALINK_DAVE_FALLBACK !== "false") {
+        const fallback = {
+            name: process.env.LAVALINK_DAVE_NAME || "Trinium (DAVE)",
+            url: process.env.LAVALINK_DAVE_URL || "lavalink-v4.triniumhost.com:443",
+            auth: process.env.LAVALINK_DAVE_PASSWORD || "free",
+            secure: parseBoolean(process.env.LAVALINK_DAVE_SECURE ?? "true")
+        };
+
+        if (fallback.url && !nodes.some((node) => node.url === fallback.url)) {
+            nodes.push(fallback);
+        }
+    }
+
+    return nodes;
+}
+
 module.exports = {
     token: process.env.DISCORD_TOKEN || requireEnv("BOT_TOKEN"),
     prefix: process.env.BOT_PREFIX || ">",
@@ -62,14 +92,7 @@ module.exports = {
         cmdrun: process.env.COMMAND_WEBHOOK_URL || "",
     },
 
-    nodes: [
-        {
-            name: process.env.LAVALINK_NAME || "Main Node",
-            url: process.env.LAVALINK_URL || "localhost:2333",
-            auth: process.env.LAVALINK_PASSWORD || "youshallnotpass",
-            secure: parseBoolean(process.env.LAVALINK_SECURE)
-        }
-    ],
+    nodes: buildNodes(),
 
     node_options: {
         moveOnDisconnect: false,

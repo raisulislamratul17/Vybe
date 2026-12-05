@@ -32,11 +32,11 @@ services:
         value: "5"
 
       - key: LAVALINK_NAME
-        value: Jirayu
+        value: Trinium
       - key: LAVALINK_URL
-        value: lavalink.jirayu.net:443
+        value: lavalink-v4.triniumhost.com:443
       - key: LAVALINK_PASSWORD
-        sync: false
+        value: free
       - key: LAVALINK_SECURE
         value: "true"
       - key: LAVALINK_SOURCE
