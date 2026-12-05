@@ -61,7 +61,7 @@ function buildHelpMenu(client, userId, prefix, {
   const header = new SectionBuilder().addTextDisplayComponents(text(
     `### ${icon(client, "music")} ${escapeMarkdown(client.user.username)}\n` +
     `Your guide to music, playlists and server tools.\n` +
-    `-# ${icon(client, isOwner ? "star" : "info")} ${isOwner ? "Bot owner · Owner access enabled" : "Command guide"} · Prefix \`${inline(prefix)}\` · ${commandCount} commands`,
+    `-# ${icon(client, isOwner ? "star" : "apps")} ${isOwner ? "Bot owner · Owner access enabled" : "Command guide"} · Prefix \`${inline(prefix)}\` · ${commandCount} commands`,
   )).setThumbnailAccessory(new ThumbnailBuilder()
     .setURL(client.user.displayAvatarURL({ extension: "png", size: 128 }))
     .setDescription(`${client.user.username} avatar`));

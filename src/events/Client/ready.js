@@ -6,7 +6,8 @@ module.exports = {
   name: "clientReady",
   once: true,
   run: async (client) => {
-    await require("../../utils/applicationEmojis").loadApplicationEmojis(client);
+    const clusterId = client.cluster?.id ?? 0;
+    await require("../../utils/applicationEmojis").loadApplicationEmojis(client, { upload: clusterId === 0 });
     client.logger.log(`${client.user.username} is now online.`, "ready");
     client.logger.log(
       `Ready on ${client.guilds.cache.size} servers, for a total of ${client.users.cache.size} users`,

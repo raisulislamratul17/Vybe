@@ -9,7 +9,8 @@
     "dev": "node --no-deprecation devrock.js",
     "test": "node --test --test-concurrency=1",
     "check:services": "node scripts/check-services.cjs",
-    "db:init": "node scripts/init-db.cjs"
+    "db:init": "node scripts/init-db.cjs",
+    "emojis:upload": "node scripts/upload-emojis.cjs"
   },
   "dependencies": {
     "axios": "^1.20.0",

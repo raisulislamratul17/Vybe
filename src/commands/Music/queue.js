@@ -5,10 +5,100 @@ const {
   ContainerBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
-  MessageFlags
+  MessageFlags,
 } = require("discord.js");
 const { convertTime } = require("../../utils/convert.js");
-const emoji = require("../../emojis.js");
+const { THEME } = require("../../utils/theme");
+
+const PAGE_SIZE = 10;
+
+function totalDuration(queue) {
+  return queue.reduce((sum, track) => sum + (Number(track.length) || 0), 0);
+}
+
+function buildQueueContainer(client, player, page) {
+  const queue = player.queue;
+  const current = queue.current;
+  const pages = Math.max(1, Math.ceil(queue.length / PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(pages - 1, page));
+  const start = safePage * PAGE_SIZE;
+  const upcoming = queue.slice(start, start + PAGE_SIZE);
+
+  const container = new ContainerBuilder().setAccentColor(THEME.accent);
+
+  if (!current) {
+    return container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `### ${client.emoji.music} Queue\n` +
+      `**${client.emoji.cross} Nothing is playing right now.**\n` +
+      `-# Start a session with \`/play\`.`,
+    ));
+  }
+
+  const currentDisplay = new TextDisplayBuilder().setContent(
+    `### ${client.emoji.music} Queue\n` +
+    `> ${client.emoji.play} **Now Playing** · [${current.title}](${current.uri}) · \`${convertTime(current.length || 0)}\`\n` +
+    `-# ${client.emoji.dot} ${queue.length} upcoming · ${client.emoji.dot} ${convertTime(totalDuration(queue))} total`,
+  );
+
+  container.addTextDisplayComponents(currentDisplay).addSeparatorComponents(new SeparatorBuilder());
+
+  if (!queue.length) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**${client.emoji.info} The queue is empty.**\n` +
+      `-# Add more tracks with \`/play\` and they will appear here.`,
+    ));
+    return container;
+  }
+
+  const queueText = upcoming.map((track, index) => (
+    `**\`${start + index + 1}\`** ${client.emoji.dot} [${track.title}](${track.uri}) · \`${convertTime(track.length || 0)}\``
+  )).join("\n");
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(queueText));
+
+  if (pages > 1) {
+    container.addSeparatorComponents(new SeparatorBuilder())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+        `-# ${client.emoji.dot} Page ${safePage + 1} of ${pages}`
+      ));
+  }
+
+  return container;
+}
+
+function buildQueueButtons(client, page, pages, queueLength) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("queue_home")
+      .setEmoji(client.emoji.home)
+      .setLabel("Home")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page === 0),
+    new ButtonBuilder()
+      .setCustomId("queue_previous")
+      .setEmoji(client.emoji.arrow)
+      .setLabel("Previous")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page === 0),
+    new ButtonBuilder()
+      .setCustomId("queue_next")
+      .setEmoji(client.emoji.skip)
+      .setLabel("Next")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page >= pages - 1),
+    new ButtonBuilder()
+      .setCustomId("queue_shuffle")
+      .setEmoji(client.emoji.shuffle)
+      .setLabel("Shuffle")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(queueLength < 2),
+    new ButtonBuilder()
+      .setCustomId("queue_close")
+      .setEmoji(client.emoji.cross)
+      .setLabel("Close")
+      .setStyle(ButtonStyle.Danger),
+  );
+}
 
 module.exports = {
   name: "queue",
@@ -25,6 +115,10 @@ module.exports = {
   slashOptions: [],
 
   async slashExecute(interaction, client) {
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferReply().catch(() => {});
+    }
+
     const interactionWrapper = {
       guild: interaction.guild,
       channel: interaction.channel,
@@ -59,145 +153,78 @@ module.exports = {
   async execute(message, args, client, prefix) {
     const player = client.manager.players.get(message.guild.id);
 
-    if (!player.queue.current) {
-      const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.cross} Nothing is playing right now.**`);
-
-      const container = new ContainerBuilder()
-        .addTextDisplayComponents(errorDisplay);
-
+    if (!player?.queue?.current) {
       return message.reply({
-        components: [container],
-        flags: MessageFlags.IsComponentsV2
+        components: [buildQueueContainer(client, { queue: { current: null, length: 0, slice: () => [], reduce: () => 0 } }, 0)],
+        flags: MessageFlags.IsComponentsV2,
       });
     }
 
     const queue = player.queue;
-
-    const multiple = 10;
-    const pages = Math.ceil((queue.length || 1) / multiple);
-
     let page = 0;
+    const pages = Math.max(1, Math.ceil(queue.length / PAGE_SIZE));
 
-    const current = queue.current;
-    const currDuration = convertTime(current.length || 0);
-
-    let totalDuration = current.length;
-    for (const track of queue) {
-      totalDuration += track.length;
-    }
-
-    const generateContainer = (page) => {
-      const start = page * multiple;
-      const queueList = queue.slice(start, start + multiple);
-
-      const headerDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.info} Queue**`);
-
-      const separator1 = new SeparatorBuilder();
-
-      const currentDisplay = new TextDisplayBuilder()
-        .setContent(`**\`0\` | [${current.title}](${current.uri}) - \`${currDuration}\`**`);
-
-      const separator2 = new SeparatorBuilder();
-
-      const queueText = queueList.map((track, i) =>
-        `**\`${start + i + 1}\` | [${track.title}](${track.uri}) - \`${convertTime(track.length)}\`**`
-      ).join('\n');
-
-      const container = new ContainerBuilder()
-        .addTextDisplayComponents(headerDisplay)
-        .addSeparatorComponents(separator1)
-        .addTextDisplayComponents(currentDisplay);
-
-      if (queueText) {
-        const queueDisplay = new TextDisplayBuilder()
-          .setContent(queueText);
-
-        container
-          .addSeparatorComponents(separator2)
-          .addTextDisplayComponents(queueDisplay);
+    const payloadFor = (targetPage) => {
+      const components = [buildQueueContainer(client, player, targetPage)];
+      if (queue.length > 0) {
+        components.push(buildQueueButtons(client, targetPage, pages, queue.length));
       }
-
-      return container;
+      return { components, flags: MessageFlags.IsComponentsV2 };
     };
 
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId("home")
-        .setLabel("Home")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId("previous")
-        .setLabel("Previous")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId("next")
-        .setLabel("Next")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId("close")
-        .setLabel("Close")
-        .setStyle(ButtonStyle.Secondary)
-    );
+    const queueMsg = await message.reply(payloadFor(page));
 
-    const components = [generateContainer(0)];
-    if (queue.length > 10) {
-      components.push(row);
+    if (queue.length === 0) {
+      return queueMsg;
     }
 
-    const queueMsg = await message.channel.send({
-      components,
-      flags: MessageFlags.IsComponentsV2
+    const collector = queueMsg.createMessageComponentCollector({
+      filter: (button) => {
+        if (button.user.id === message.author.id) return true;
+
+        button.reply({
+          components: [new ContainerBuilder().setAccentColor(0xED4245).addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(`**${client.emoji.cross} Only ${message.author.tag} can use these buttons.**`)
+          )],
+          flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+        }).catch(() => {});
+        return false;
+      },
+      idle: 60000,
     });
 
-    if (queue.length > 10) {
-      const collector = queueMsg.createMessageComponentCollector({
-        filter: (b) => {
-          if (b.user.id === message.author.id) return true;
+    collector.on("collect", async (button) => {
+      await button.deferUpdate().catch(() => {});
 
-          const errorDisplay = new TextDisplayBuilder()
-            .setContent(`**${client.emoji.cross} Only ${message.author.tag} can use these buttons!**`);
-
-          const errorContainer = new ContainerBuilder()
-            .addTextDisplayComponents(errorDisplay);
-
-          b.reply({
-            components: [errorContainer],
-            flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2
-          });
-          return false;
-        },
-        idle: 20000
-      });
-
-      collector.on("collect", async (button) => {
-        if (!button.deferred) await button.deferUpdate().catch(() => { });
-
-        if (button.customId === "previous") {
-          page = page > 0 ? --page : pages - 1;
-        } else if (button.customId === "home") {
-          page = 0;
-        } else if (button.customId === "next") {
-          page = page + 1 < pages ? ++page : 0;
-        } else if (button.customId === "close") {
-          return collector.stop();
-        }
-
-        const updatedComponents = [generateContainer(page), row];
-
+      if (button.customId === "queue_close") {
         await queueMsg.edit({
-          components: updatedComponents,
-          flags: MessageFlags.IsComponentsV2
-        }).catch(() => { });
-      });
+          components: [buildQueueContainer(client, player, page)],
+          flags: MessageFlags.IsComponentsV2,
+        }).catch(() => {});
+        return collector.stop();
+      }
 
-      collector.on("end", () => {
-        queueMsg.edit({
-          components: [generateContainer(page)]
-        }).catch(() => { });
-      });
-    }
-  }
+      if (button.customId === "queue_shuffle") {
+        player.queue.shuffle();
+        page = 0;
+      } else if (button.customId === "queue_home") {
+        page = 0;
+      } else if (button.customId === "queue_previous") {
+        page = page > 0 ? page - 1 : pages - 1;
+      } else if (button.customId === "queue_next") {
+        page = page + 1 < pages ? page + 1 : 0;
+      }
+
+      await queueMsg.edit(payloadFor(page)).catch(() => {});
+    });
+
+    collector.on("end", () => {
+      queueMsg.edit({
+        components: [buildQueueContainer(client, player, page)],
+        flags: MessageFlags.IsComponentsV2,
+      }).catch(() => {});
+    });
+
+    return queueMsg;
+  },
 };
-

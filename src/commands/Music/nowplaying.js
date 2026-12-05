@@ -1,11 +1,57 @@
 const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ContainerBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
-  MessageFlags
+  MessageFlags,
 } = require("discord.js");
 const { convertTime } = require("../../utils/convert.js");
-const emoji = require("../../emojis.js");
+const { THEME } = require("../../utils/theme");
+const { buildProgressLine } = require("../../events/Players/playerStart.js");
+
+function buildNowPlayingProgress(client, player, userId) {
+  const track = player?.queue?.current;
+  if (!track) {
+    return new ContainerBuilder().setAccentColor(THEME.accent).addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**${client.emoji.cross} Nothing is playing right now.**`)
+    );
+  }
+
+  const duration = Math.max(0, Number(track.length) || 0);
+  const author = (track.author || "Unknown Artist").replace(/\s*-\s*Topic\s*$/i, "").trim();
+  const uri = track.uri || "https://discord.com";
+  const requester = track.requester?.id ? `<@${track.requester.id}>` : "Unknown";
+  const loopMode = player?.loop || "none";
+  const autoplay = Boolean(player?.data?.get?.("autoplay"));
+
+  const container = new ContainerBuilder().setAccentColor(THEME.accent)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `### ${client.emoji.music} Now Playing\n[${track.title || "Unknown Title"}](${uri})`
+    ))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `> ${client.emoji.dot} **Artist** · [${author}](${uri})\n` +
+      `> ${client.emoji.dot} **Duration** · \`${convertTime(duration)}\`\n` +
+      `> ${client.emoji.dot} **Requester** · ${requester}\n` +
+      `> ${client.emoji.dot} **Loop** · \`${loopMode}\` · **Autoplay** · \`${autoplay ? "on" : "off"}\``
+    ))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `> ${client.emoji.play} \`${buildProgressLine(player, duration)}\``
+    ))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`np_refresh_${userId}`)
+        .setEmoji(client.emoji.refresh)
+        .setLabel("Refresh")
+        .setStyle(ButtonStyle.Secondary)
+    ));
+
+  return container;
+}
 
 module.exports = {
   name: "nowplaying",
@@ -22,6 +68,10 @@ module.exports = {
   slashOptions: [],
 
   async slashExecute(interaction, client) {
+    if (!interaction.deferred && !interaction.replied) {
+      await interaction.deferReply().catch(() => {});
+    }
+
     const interactionWrapper = {
       guild: interaction.guild,
       channel: interaction.channel,
@@ -56,124 +106,50 @@ module.exports = {
   async execute(message, args, client, prefix) {
     const player = client.manager.players.get(message.guild.id);
 
-    if (!player.queue.current) {
-      const errorDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.cross} Nothing is playing right now.**`);
-
-      const container = new ContainerBuilder()
-        .addTextDisplayComponents(errorDisplay);
-
+    if (!player?.queue?.current) {
       return message.reply({
-        components: [container],
-        flags: MessageFlags.IsComponentsV2
+        components: [buildNowPlayingProgress(client, player, message.author.id)],
+        flags: MessageFlags.IsComponentsV2,
       });
     }
 
-    const track = player.queue.current;
-    const duration = track.length;
-    const durationFormatted = convertTime(duration);
-    const progressBarLength = 30;
-
-    const generateProgressBar = () => {
-      const position = player.position || 0;
-      const posFormatted = convertTime(position);
-      const percentage = position / duration;
-      const progressPos = Math.floor(progressBarLength * percentage);
-      const bar = "─".repeat(progressPos) + "○" + "─".repeat(progressBarLength - progressPos);
-
-      return {
-        bar: bar,
-        position: posFormatted
-      };
-    };
-
-    const createContainer = (prog) => {
-      const headerDisplay = new TextDisplayBuilder()
-        .setContent(`**${client.emoji.check} Now playing - ${track.title}**`);
-
-      const separator1 = new SeparatorBuilder();
-
-      const infoDisplay = new TextDisplayBuilder()
-        .setContent(
-          `> - **Author:** [${cleanAuthorName(track.author)}](${track.uri})\n` +
-          `> - **Duration:** \`${durationFormatted}\`\n` +
-          `> - **Requester:** [${track.requester.username}](https://discord.com/users/${track.requester.id})\n`+
-          `> - \`${prog.position} ${prog.bar} ${durationFormatted}\``
-        );
-
-      return new ContainerBuilder()
-        .addTextDisplayComponents(headerDisplay)
-        .addSeparatorComponents(separator1)
-        .addTextDisplayComponents(infoDisplay);
-    };
-
-    const prog = generateProgressBar();
     const npmsg = await message.reply({
-      components: [createContainer(prog)],
-      flags: MessageFlags.IsComponentsV2
+      components: [buildNowPlayingProgress(client, player, message.author.id)],
+      flags: MessageFlags.IsComponentsV2,
     });
 
     const interval = setInterval(() => {
-      if (!player || !player.playing || !npmsg) {
+      if (!player?.playing || !npmsg) {
         clearInterval(interval);
         return;
       }
 
-      try {
-        const newProg = generateProgressBar();
-        npmsg.edit({
-          components: [createContainer(newProg)],
-          flags: MessageFlags.IsComponentsV2
-        }).catch(() => {
-          clearInterval(interval);
-        });
-      } catch (e) {
-        clearInterval(interval);
-      }
-    }, 2000);
+      npmsg.edit({
+        components: [buildNowPlayingProgress(client, player, message.author.id)],
+        flags: MessageFlags.IsComponentsV2,
+      }).catch(() => clearInterval(interval));
+    }, 4000);
 
-    const cleanup = () => {
-      if (interval) clearInterval(interval);
-    };
-
+    const cleanup = () => clearInterval(interval);
     const collector = npmsg.createMessageComponentCollector({ time: 300000 });
-    collector.on('end', () => {
-      cleanup();
+    collector.once("end", cleanup);
+
+    const onPlayerEnd = (p) => {
+      if (p.guildId === message.guild.id) cleanup();
+    };
+
+    client.manager.on("playerEnd", onPlayerEnd);
+    client.manager.on("playerStop", onPlayerEnd);
+    client.manager.on("playerEmpty", onPlayerEnd);
+    client.manager.on("playerDestroy", onPlayerEnd);
+
+    collector.once("end", () => {
+      client.manager.off("playerEnd", onPlayerEnd);
+      client.manager.off("playerStop", onPlayerEnd);
+      client.manager.off("playerEmpty", onPlayerEnd);
+      client.manager.off("playerDestroy", onPlayerEnd);
     });
+  },
 
-    const playerEndHandler = (p) => {
-      if (p.guildId === message.guild.id) cleanup();
-    };
-
-    const playerStopHandler = (p) => {
-      if (p.guildId === message.guild.id) cleanup();
-    };
-
-    const playerEmptyHandler = (p) => {
-      if (p.guildId === message.guild.id) cleanup();
-    };
-
-    const playerDestroyHandler = (p) => {
-      if (p.guildId === message.guild.id) cleanup();
-    };
-
-    client.manager.on('playerEnd', playerEndHandler);
-    client.manager.on('playerStop', playerStopHandler);
-    client.manager.on('playerEmpty', playerEmptyHandler);
-    client.manager.on('playerDestroy', playerDestroyHandler);
-
-    collector.once('end', () => {
-      client.manager.off('playerEnd', playerEndHandler);
-      client.manager.off('playerStop', playerStopHandler);
-      client.manager.off('playerEmpty', playerEmptyHandler);
-      client.manager.off('playerDestroy', playerDestroyHandler);
-    });
-  }
+  buildNowPlayingProgress,
 };
-
-function cleanAuthorName(author) {
-  if (!author) return 'Unknown';
-
-  return author.replace(/\s*-\s*Topic\s*$/i, '').trim();
-}
-

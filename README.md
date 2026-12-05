@@ -56,6 +56,18 @@ Fill in `.env`, then invite the bot with the `invite` command or the OAuth URL g
 | `SUPPORT_SERVER_URL` / `SUPPORT_GUILD_ID` | No | Support links and welcome messages. |
 | `PORT` | No | Health server port. Render sets this automatically. |
 
+## Custom emojis
+
+The PNG icons in `tempassets/` are uploaded to the bot's **application emojis** automatically on the first startup of cluster `0`. Later startups fetch the existing set and skip anything already present, so no manual step is required. The UI maps those emoji IDs into `client.emoji`, with neutral `•` fallbacks only if Discord is unreachable.
+
+To upload or refresh them manually:
+
+```sh
+npm run emojis:upload
+```
+
+Discord allows a limited number of application emojis per application (25). The manifest in `src/utils/emojiManifest.js` defines the 23 names and the legacy aliases used by older commands.
+
 ## Deploy on Render
 
 The repository includes `render.yaml` and `.node-version`.
@@ -103,7 +115,8 @@ src/
   database/             JSONB document-store compatibility layer
   structures/           MusicClient
   utils/                Shared helpers
-scripts/                Service checks and database initialization
+scripts/                Service checks, database initialization, emoji upload
+tempassets/             PNG application emoji assets
 tests/                  Regression tests
 ```
 

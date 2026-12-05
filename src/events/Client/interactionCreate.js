@@ -59,6 +59,30 @@ module.exports = {
       return;
     }
 
+    if (interaction.isStringSelectMenu?.() && interaction.customId?.startsWith("np_add_playlist_")) {
+      try {
+        await require("../../utils/nowPlayingActions").handlePlaylistSelect(interaction, client);
+      } catch (error) {
+        client.logger.log(`Playlist picker failed: ${error.stack}`, "error");
+        const response = { content: `**${client.emoji.cross} Could not save that track right now.**`, flags: MessageFlags.Ephemeral };
+        if (interaction.deferred || interaction.replied) await interaction.followUp(response).catch(() => {});
+        else await interaction.reply(response).catch(() => {});
+      }
+      return;
+    }
+
+    if (interaction.isButton?.() && interaction.customId?.startsWith("np_refresh_")) {
+      try {
+        await require("../../utils/nowPlayingActions").handleRefreshCard(interaction, client);
+      } catch (error) {
+        client.logger.log(`Now-playing refresh failed: ${error.stack}`, "error");
+        const response = { content: `**${client.emoji.cross} Could not refresh that card.**`, flags: MessageFlags.Ephemeral };
+        if (interaction.deferred || interaction.replied) await interaction.followUp(response).catch(() => {});
+        else await interaction.reply(response).catch(() => {});
+      }
+      return;
+    }
+
     if (interaction.type === InteractionType.ApplicationCommandAutocomplete) {
       const command = client.slashCommands.get(interaction.commandName);
       if (!command || !command.autocomplete) return;
@@ -412,6 +436,7 @@ module.exports = {
 
         const { updateNowPlayingButtons } = require("../Players/playerStart");
 
+        try {
         switch (interaction.customId) {
           case "pause":
             await player.pause(!player.shoukaku.paused);
@@ -471,6 +496,77 @@ module.exports = {
               flags: MessageFlags.Ephemeral 
             }).catch(() => { });
             break;
+
+          case "voldown":
+          case "volup": {
+            const delta = interaction.customId === "volup" ? 10 : -10;
+            const nextVolume = Math.max(0, Math.min(100, (Number(player.volume) || 0) + delta));
+            await player.setVolume(nextVolume);
+            await updateNowPlayingButtons(client, player, player.shoukaku.paused);
+            await interaction.reply({
+              content: `**${interaction.customId === "volup" ? client.emoji.volup : client.emoji.voldown} Volume set to \`${nextVolume}%\`**`,
+              flags: MessageFlags.Ephemeral,
+            }).catch(() => { });
+            break;
+          }
+
+          case "shuffle": {
+            if ((player.queue.length || 0) < 2) {
+              await interaction.reply({
+                content: `**${client.emoji.info} There is nothing to shuffle right now.**`,
+                flags: MessageFlags.Ephemeral,
+              }).catch(() => { });
+              break;
+            }
+            player.queue.shuffle();
+            await updateNowPlayingButtons(client, player, player.shoukaku.paused);
+            await interaction.reply({
+              content: `**${client.emoji.shuffle} Shuffled \`${player.queue.length}\` upcoming tracks.**`,
+              flags: MessageFlags.Ephemeral,
+            }).catch(() => { });
+            break;
+          }
+
+          case "favourite": {
+            const { addFavourite } = require("../../utils/favourites");
+            const result = await addFavourite(interaction.user.id, player.queue.current);
+            const message = result.status === "added"
+              ? `**${client.emoji.favourite} Added [${result.track.title}](${result.track.url}) to your favorites.**`
+              : result.status === "duplicate"
+                ? `**${client.emoji.info} That song is already in your favorites.**`
+                : `**${client.emoji.warn} This track cannot be saved right now.**`;
+            await interaction.reply({ content: message, flags: MessageFlags.Ephemeral }).catch(() => { });
+            break;
+          }
+
+          case "refresh":
+            await updateNowPlayingButtons(client, player, player.shoukaku.paused);
+            await interaction.reply({
+              content: `**${client.emoji.refresh} Now playing refreshed.**`,
+              flags: MessageFlags.Ephemeral,
+            }).catch(() => { });
+            break;
+
+          case "add":
+            await require("../../utils/nowPlayingActions").openPlaylistPicker(interaction, client, player);
+            break;
+
+          case "apps": {
+            const { buildHelpMenu } = require("../../utils/helpMenu");
+            const menu = buildHelpMenu(client, interaction.user.id, client.prefix);
+            await interaction.reply({
+              components: menu.components,
+              flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+              allowedMentions: { parse: [] },
+            }).catch(() => { });
+            break;
+          }
+        }
+        } catch (error) {
+          client.logger.log(`Now-playing control failed: ${error.stack}`, "error");
+          const response = { content: `**${client.emoji.cross} That control could not be completed.**`, flags: MessageFlags.Ephemeral };
+          if (interaction.deferred || interaction.replied) await interaction.followUp(response).catch(() => { });
+          else await interaction.reply(response).catch(() => { });
         }
         return;
       }

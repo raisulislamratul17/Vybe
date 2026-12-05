@@ -10,6 +10,7 @@ const {
 } = require("discord.js");
 const { convertTime } = require("../../utils/convert.js");
 const sendActionLog = require("../../utils/actionLogger");
+const { THEME } = require("../../utils/theme");
 const MAX_TRACK_DURATION_MS = 24 * 60 * 60 * 1000;
 
 function sanitizeTrackLengthMs(value) {
@@ -218,25 +219,41 @@ module.exports = {
         console.error("Error updating now playing buttons:", error);
       }
   },
+
+  createNowPlayingContainer,
+  buildProgressLine,
 };
 
+function buildProgressLine(player, length, size = 18) {
+  const safeLength = Math.max(0, Number(length) || 0);
+  const position = Math.max(0, Math.min(Number(player?.position) || 0, safeLength));
+  const filled = safeLength > 0 ? Math.min(size, Math.round((position / safeLength) * size)) : 0;
+  return `${convertTime(position)} ${"─".repeat(filled)}●${"─".repeat(Math.max(0, size - filled))} ${convertTime(safeLength)}`;
+}
+
 async function createNowPlayingContainer(client, player, track, forcePaused = null) {
-  const isPaused = forcePaused !== null ? forcePaused : player.shoukaku.paused;
+  const isPaused = forcePaused !== null ? forcePaused : Boolean(player?.shoukaku?.paused);
+  const length = Math.max(0, Number(track?.length) || 0);
+  const volume = Math.max(0, Math.min(100, Number(player?.volume) || 80));
+  const loopMode = player?.loop || "none";
+  const autoplay = Boolean(player?.data?.get?.("autoplay"));
+  const canShuffle = (player?.queue?.length || 0) > 1;
+  const uri = track?.uri || "https://discord.com";
 
   const cleanAuthorName = (author) => {
-    if (!author) return 'Unknown Artist';
-    return author.replace(/\s*-\s*Topic\s*$/i, '').trim();
+    if (!author) return "Unknown Artist";
+    return author.replace(/\s*-\s*Topic\s*$/i, "").trim();
   };
 
-  const truncateTitle = (title, maxLength = 25) => {
-    if (!title) return 'Unknown Title';
+  const truncateTitle = (title, maxLength = 45) => {
+    if (!title) return "Unknown Title";
     if (title.length <= maxLength) return title;
-    return title.substring(0, maxLength) + '...';
+    return title.substring(0, maxLength) + "...";
   };
 
   const getCleanThumbnail = (thumbnailUrl) => {
     if (!thumbnailUrl) return null;
-    if (thumbnailUrl.includes('i.ytimg.com') || thumbnailUrl.includes('img.youtube.com')) {
+    if (thumbnailUrl.includes("i.ytimg.com") || thumbnailUrl.includes("img.youtube.com")) {
       const videoIdMatch = thumbnailUrl.match(/vi\/([^\/]+)\//);
       if (videoIdMatch && videoIdMatch[1]) {
         return `https://i.ytimg.com/vi/${videoIdMatch[1]}/maxresdefault.jpg`;
@@ -246,26 +263,35 @@ async function createNowPlayingContainer(client, player, track, forcePaused = nu
   };
 
   const headerDisplay = new TextDisplayBuilder()
-    .setContent(`### Now Playing [${truncateTitle(track.title)}](${track.uri})`);
+    .setContent(
+      `### ${client.emoji.music} Now Playing\n` +
+      `[${truncateTitle(track?.title)}](${uri})`
+    );
 
   const infoDisplay = new TextDisplayBuilder()
     .setContent(
-      `> - **Author:** [${cleanAuthorName(track.author)}](${track.uri})\n` +
-      `> - **Duration:** \`${convertTime(track.length)}\`\n` +
-      `> - **Requester:** [${track.requester?.username || "Unknown"}](https://discord.com/users/${track.requester?.id || "0"})`
+      `> ${client.emoji.dot} **Artist** · [${cleanAuthorName(track?.author)}](${uri})\n` +
+      `> ${client.emoji.dot} **Duration** · \`${convertTime(length)}\`\n` +
+      `> ${client.emoji.dot} **Requester** · [${track?.requester?.username || "Unknown"}](https://discord.com/users/${track?.requester?.id || "0"})\n` +
+      `> ${client.emoji.dot} **Volume** · \`${volume}%\` · **Loop** · \`${loopMode}\` · **Autoplay** · \`${autoplay ? "on" : "off"}\``
     );
 
   const section = new SectionBuilder()
     .addTextDisplayComponents(headerDisplay, infoDisplay);
 
-  const thumbnail = getCleanThumbnail(track.thumbnail || track.artworkUrl);
+  const thumbnail = getCleanThumbnail(track?.thumbnail || track?.artworkUrl);
   if (thumbnail) {
     section.setThumbnailAccessory((thumb) => thumb.setURL(thumbnail));
   }
 
-  const container = new ContainerBuilder();
+  const container = new ContainerBuilder().setAccentColor(THEME.accent);
   if (thumbnail) container.addSectionComponents(section);
   else container.addTextDisplayComponents(headerDisplay, infoDisplay);
+
+  container.addSeparatorComponents(new SeparatorBuilder());
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(
+    `> ${client.emoji.play} \`${buildProgressLine(player, length)}\``
+  ));
   container.addSeparatorComponents(new SeparatorBuilder());
 
   const row1 = new ActionRowBuilder().addComponents(
@@ -287,16 +313,60 @@ async function createNowPlayingContainer(client, player, track, forcePaused = nu
     new ButtonBuilder()
       .setCustomId("loop")
       .setEmoji(client.emoji.loop)
-      .setLabel("Loop")
-      .setStyle(ButtonStyle.Secondary),
+      .setLabel(`Loop: ${loopMode === "none" ? "Off" : loopMode === "track" ? "Track" : "Queue"}`)
+      .setStyle(loopMode === "none" ? ButtonStyle.Secondary : ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId("autoplay")
       .setEmoji(client.emoji.autoplay)
-      .setLabel("Autoplay")
-      .setStyle(player.data.get("autoplay") ? ButtonStyle.Success : ButtonStyle.Secondary)
+      .setLabel(`Autoplay: ${autoplay ? "On" : "Off"}`)
+      .setStyle(autoplay ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
 
-  container.addActionRowComponents(row1);
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("voldown")
+      .setEmoji(client.emoji.voldown)
+      .setLabel("Vol -10")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(volume <= 0),
+    new ButtonBuilder()
+      .setCustomId("volup")
+      .setEmoji(client.emoji.volup)
+      .setLabel("Vol +10")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(volume >= 100),
+    new ButtonBuilder()
+      .setCustomId("shuffle")
+      .setEmoji(client.emoji.shuffle)
+      .setLabel("Shuffle")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(!canShuffle),
+    new ButtonBuilder()
+      .setCustomId("favourite")
+      .setEmoji(client.emoji.favourite)
+      .setLabel("Favorite")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId("refresh")
+      .setEmoji(client.emoji.refresh)
+      .setLabel("Refresh")
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  const row3 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("add")
+      .setEmoji(client.emoji.add)
+      .setLabel("Playlist")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId("apps")
+      .setEmoji(client.emoji.apps)
+      .setLabel("Menu")
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  container.addActionRowComponents(row1, row2, row3);
 
   return container;
 }
