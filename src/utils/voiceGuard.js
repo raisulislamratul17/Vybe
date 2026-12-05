@@ -73,6 +73,15 @@ async function fetchMe(guild) {
   }
 }
 
+async function waitForVoiceState(guild, { attempts = 6, delay = 250 } = {}) {
+  let me = await fetchMe(guild);
+  for (let attempt = 0; attempt < attempts && !me?.voice; attempt += 1) {
+    await wait(delay);
+    me = await fetchMe(guild);
+  }
+  return me;
+}
+
 async function setServerMute(guild, mute) {
   try {
     const me = await fetchMe(guild);
@@ -126,12 +135,9 @@ async function ensureAudible(client, guild, player, channel, { settleMs = 900 } 
   const actions = [];
   let me = await fetchMe(guild);
 
-  // A fresh join updates the voice state asynchronously; give it one chance to
-  // appear before deciding there is nothing to audit.
-  if (!me?.voice && settleMs > 0) {
-    await wait(settleMs);
-    me = await fetchMe(guild);
-  }
+  // A fresh join updates the voice state asynchronously; poll briefly so stage
+  // promotion and unmuting still run once the gateway catches up.
+  if (!me?.voice) me = await waitForVoiceState(guild);
 
   // Without a voice state there is nothing reliable to audit yet; skipping keeps
   // playback working instead of emitting a false "not connected" warning.
