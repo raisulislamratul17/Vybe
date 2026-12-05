@@ -25,6 +25,12 @@ function channelLabel(id) {
   return id ? `<#${id}>` : "Not connected";
 }
 
+function daveLabel(dave) {
+  if (dave === true) return "DAVE";
+  if (dave === false) return "No DAVE";
+  return "DAVE unknown";
+}
+
 async function buildReport(client, guild, member) {
   const player = client.manager.players.get(guild.id);
   const playerChannel = player?.voiceId ? guild.channels.cache.get(player.voiceId) : null;
@@ -40,6 +46,22 @@ async function buildReport(client, guild, member) {
     ? lavalinkState.state.connected
     : null;
   const linkDown = Boolean(player) && (restConnected === false || !isLavalinkConnected(player));
+
+  const nodes = [...(client.manager.shoukaku?.nodes?.values() || [])];
+  const nodeReports = await Promise.all(
+    nodes.map(async (candidate) => {
+      const info = await fetchNodeInfo(candidate);
+      const players = [...client.manager.players.values()]
+        .filter((entry) => entry.shoukaku?.node?.name === candidate.name).length;
+      return {
+        name: candidate.name,
+        connected: candidate.state === State.CONNECTED,
+        version: nodeVersion(info),
+        dave: supportsDave(info),
+        players,
+      };
+    })
+  );
 
   const diagnostics = channel
     ? voiceDiagnostics({ guild, channel, player, me })
@@ -104,6 +126,20 @@ async function buildReport(client, guild, member) {
     .addTextDisplayComponents(overview)
     .addSeparatorComponents(new SeparatorBuilder())
     .addTextDisplayComponents(findings);
+
+  if (nodeReports.length) {
+    const nodeLines = nodeReports
+      .map((entry) => {
+        const state = entry.connected ? "Connected" : "Disconnected";
+        const versionText = entry.version ? `v${entry.version}` : "version unknown";
+        const players = `${entry.players} ${entry.players === 1 ? "player" : "players"}`;
+        return `> ${mark(entry.connected)} **${entry.name}** · ${state} · ${versionText} · ${daveLabel(entry.dave)} · ${players}`;
+      })
+      .join("\n");
+
+    const nodesDisplay = new TextDisplayBuilder().setContent(`### Nodes\n${nodeLines}`);
+    container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(nodesDisplay);
+  }
 
   if (diagnostics.state) {
     const permissionLines = diagnostics.state.permissionsKnown

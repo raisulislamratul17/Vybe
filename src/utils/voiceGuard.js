@@ -27,13 +27,20 @@ function isLavalinkConnected(player) {
   if (!player?.shoukaku) return true; // unknown state, do not force a refresh
   if (Number(player.shoukaku.ping) < 0) return false;
 
-  const connections = player.shoukaku.node?.manager?.connections;
+  const node = player.shoukaku.node;
+  const connections = node?.manager?.connections;
   if (connections && typeof connections.get === "function") {
     const connection = connections.get(player.guildId);
     if (!connection) return false;
     // State.CONNECTED === 1 in Shoukaku.
     if (typeof connection.state === "number" && connection.state !== 1) return false;
   }
+
+  // A player on a legacy (< 4.2.0) node cannot join DAVE/E2EE channels. When a
+  // DAVE-capable node is connected, treat the legacy player as disconnected so
+  // the next playback rebuilds it onto the capable node.
+  const daveNames = node?.manager?.__daveNodeNames;
+  if (node?.__vybeDave === false && daveNames?.size > 0) return false;
 
   return true;
 }
@@ -79,9 +86,11 @@ async function waitForVoiceLink(player, { attempts = 16, delay = 500 } = {}) {
   return Number(player.shoukaku.ping) >= 0;
 }
 
-// Node metadata (version, sources) used to detect DAVE/E2EE support.
-async function fetchNodeInfo(player, timeoutMs = 5000) {
-  const rest = player?.shoukaku?.node?.rest;
+// Node metadata (version, sources) used to detect DAVE/E2EE support. Accepts
+// either a Kazagumo player or a raw Shoukaku node.
+async function fetchNodeInfo(source, timeoutMs = 5000) {
+  const node = source?.shoukaku?.node || source;
+  const rest = node?.rest;
   if (!rest?.getLavalinkInfo) return null;
 
   let timer;
