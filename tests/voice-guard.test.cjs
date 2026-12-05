@@ -4,6 +4,7 @@ const { ChannelType, PermissionsBitField } = require("discord.js");
 const {
   describeVoiceProblem,
   ensureAudible,
+  isLavalinkConnected,
   isStageChannel,
   prepareVoice,
   readVoiceState,
@@ -100,6 +101,69 @@ test("ensureAudible promotes the bot to stage speaker and clears server mute", a
   assert.equal(result.ok, true, result.issues.join(", "));
   assert.ok(result.actions.some((action) => /server mute/i.test(action)));
   assert.ok(result.actions.some((action) => /stage speaker/i.test(action)));
+});
+
+test("voiceDiagnostics flags a dead Lavalink voice link (ping -1)", () => {
+  const channel = fakeVoiceChannel();
+  const guild = fakeGuild();
+  const player = { volume: 80, shoukaku: { ping: -1 } };
+
+  const diagnostics = voiceDiagnostics({ guild, channel, player });
+
+  assert.equal(diagnostics.ok, false);
+  assert.ok(diagnostics.issues.some((issue) => /voice gateway/i.test(issue)));
+});
+
+test("ensureAudible refreshes a dead Lavalink voice link without leaving the channel", async () => {
+  const channel = fakeVoiceChannel();
+  const guild = fakeGuild();
+  let refreshes = 0;
+  const player = {
+    volume: 80,
+    playing: true,
+    queue: { current: { title: "Song" } },
+    shoukaku: { ping: -1 },
+    setVoiceChannel() {
+      refreshes += 1;
+      player.shoukaku.ping = 42;
+    },
+  };
+
+  const result = await ensureAudible({}, guild, player, channel, {
+    settleMs: 0,
+    pingAttempts: 1,
+    pingDelay: 0,
+  });
+
+  assert.equal(refreshes, 1);
+  assert.equal(isLavalinkConnected(player), true);
+  assert.equal(result.ok, true, result.issues.join(", "));
+  assert.ok(result.actions.some((action) => /Lavalink voice session/i.test(action)));
+});
+
+test("ensureAudible reports when the Lavalink voice link stays down", async () => {
+  const channel = fakeVoiceChannel();
+  const guild = fakeGuild();
+  let refreshes = 0;
+  const player = {
+    volume: 80,
+    playing: true,
+    queue: { current: { title: "Song" } },
+    shoukaku: { ping: -1 },
+    setVoiceChannel() {
+      refreshes += 1;
+    },
+  };
+
+  const result = await ensureAudible({}, guild, player, channel, {
+    settleMs: 0,
+    pingAttempts: 1,
+    pingDelay: 0,
+  });
+
+  assert.equal(refreshes, 1);
+  assert.equal(result.ok, false);
+  assert.ok(result.issues.some((issue) => /voice gateway/i.test(issue)));
 });
 
 test("ensureAudible reports when the bot is stuck in another channel", async () => {

@@ -5,7 +5,7 @@ const {
   TextDisplayBuilder,
 } = require("discord.js");
 const { State } = require("shoukaku").Constants;
-const { isStageChannel, voiceDiagnostics } = require("../../utils/voiceGuard");
+const { isLavalinkConnected, isStageChannel, voiceDiagnostics } = require("../../utils/voiceGuard");
 
 const OK = "✅";
 const BAD = "❌";
@@ -48,13 +48,19 @@ function buildReport(client, guild, member) {
   const volume = player ? `${Math.round(Number(player.volume) || 0)}%` : "—";
   const region = channel?.rtcRegion || "automatic";
   const channelType = !channel ? "—" : isStageChannel(channel) ? "Stage" : "Voice";
+  const voiceLink = !player
+    ? "—"
+    : isLavalinkConnected(player)
+      ? (Number.isFinite(ping) ? `${ping}ms` : "Connected")
+      : "Disconnected";
 
   const overview = new TextDisplayBuilder().setContent(
     `### ${client.emoji.music} Voice check\n` +
     `> ${client.emoji.dot} **Bot** · ${channelLabel(me?.voice?.channelId)}\n` +
     `> ${client.emoji.dot} **Player** · ${channelLabel(player?.voiceId)} · ${playerState}\n` +
     `> ${client.emoji.dot} **You** · ${channelLabel(member?.voice?.channelId)}\n` +
-    `> ${client.emoji.dot} **Node** · ${nodeState}${Number.isFinite(ping) ? ` · ${ping}ms` : ""} · Volume ${volume}\n` +
+    `> ${client.emoji.dot} **Node** · ${nodeState} · Volume ${volume}\n` +
+    `> ${client.emoji.dot} **Voice link** · ${voiceLink}\n` +
     `> ${client.emoji.dot} **Channel** · ${channelType} · Region ${region}`,
   );
 

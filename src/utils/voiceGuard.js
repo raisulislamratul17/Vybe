@@ -7,6 +7,13 @@ function isStageChannel(channel) {
   return channel?.type === STAGE_CHANNEL;
 }
 
+// Lavalink reports ping -1 when it has no voice gateway connection, even if the
+// bot still appears in the channel on Discord's side. That is silent playback.
+function isLavalinkConnected(player) {
+  if (!player?.shoukaku) return true; // unknown state, do not force a refresh
+  return Number(player.shoukaku.ping) >= 0;
+}
+
 function readVoiceState(guild, channel, me = guild?.members?.me ?? null) {
   const permissions = me && typeof channel?.permissionsFor === "function"
     ? channel.permissionsFor(me)
@@ -56,6 +63,9 @@ function voiceDiagnostics({ guild, channel, player, me } = {}) {
     issues.push("The bot is not connected to a voice channel.");
   }
   if (player && Number(player.volume) === 0) issues.push("The player volume is 0%.");
+  if (player?.shoukaku && !isLavalinkConnected(player)) {
+    issues.push("Lavalink is not connected to Discord's voice gateway (ping -1). Play a track to refresh the voice link.");
+  }
 
   return { state, issues, ok: issues.length === 0 };
 }
@@ -80,6 +90,14 @@ async function waitForVoiceState(guild, { attempts = 6, delay = 250 } = {}) {
     me = await fetchMe(guild);
   }
   return me;
+}
+
+async function waitForLavalink(player, { attempts = 4, delay = 500 } = {}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (isLavalinkConnected(player)) return true;
+    await wait(delay);
+  }
+  return isLavalinkConnected(player);
 }
 
 async function waitForChannel(guild, channelId, { attempts = 8, delay = 250 } = {}) {
@@ -138,7 +156,11 @@ async function prepareVoice(client, guild, channel) {
 
 // Runs after playback starts: fixes the silent-but-playing cases that can only
 // be detected once the bot is actually inside the channel.
-async function ensureAudible(client, guild, player, channel, { settleMs = 900 } = {}) {
+async function ensureAudible(client, guild, player, channel, {
+  settleMs = 900,
+  pingAttempts = 4,
+  pingDelay = 500,
+} = {}) {
   if (!guild || !channel) return { ok: false, issues: ["Voice channel is unavailable."], actions: [] };
 
   const actions = [];
@@ -182,12 +204,30 @@ async function ensureAudible(client, guild, player, channel, { settleMs = 900 } 
   if (isStageChannel(channel) && me?.voice?.suppress) issues.push("The bot is an audience member in this stage channel.");
   if (player && Number(player.volume) === 0) issues.push("The player volume is 0%.");
 
+  // A dead Lavalink voice link is the classic "says playing, no audio" state.
+  // Re-sending op 4 for the same channel gives Discord a fresh voice token,
+  // which Shoukaku forwards to Lavalink without the bot leaving the channel.
+  if (player?.shoukaku && (player.playing || player.queue?.current) && !isLavalinkConnected(player)) {
+    let connected = await waitForLavalink(player, { attempts: pingAttempts, delay: pingDelay });
+    if (!connected) {
+      try {
+        player.setVoiceChannel(channel.id);
+        actions.push("Refreshed the Lavalink voice session.");
+      } catch {
+        // Reported below if the refresh did not take.
+      }
+      connected = await waitForLavalink(player, { attempts: pingAttempts * 2, delay: pingDelay });
+    }
+    if (!connected) issues.push("Lavalink is not connected to Discord's voice gateway (ping -1).");
+  }
+
   return { ok: issues.length === 0, issues, actions };
 }
 
 module.exports = {
   describeVoiceProblem,
   ensureAudible,
+  isLavalinkConnected,
   isStageChannel,
   prepareVoice,
   promoteStageSpeaker,

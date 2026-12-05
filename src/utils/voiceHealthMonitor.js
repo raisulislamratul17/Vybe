@@ -1,3 +1,5 @@
+const { isLavalinkConnected } = require("./voiceGuard");
+
 class VoiceHealthMonitor {
     constructor(client) {
         this.client = client;
@@ -191,6 +193,22 @@ class VoiceHealthMonitor {
                     'log'
                 );
                 await this.refreshConnection(player, guild, voiceChannel);
+            }
+
+            if (player.playing && !isLavalinkConnected(player)) {
+                this.client.logger?.log(
+                    `[VoiceHealth] Lavalink voice link is down for guild ${player.guildId}, refreshing`,
+                    'warn'
+                );
+                try {
+                    // Re-sending op 4 for the same channel issues a fresh voice token.
+                    player.setVoiceChannel(player.voiceId);
+                } catch (refreshError) {
+                    this.client.logger?.log(
+                        `[VoiceHealth] Failed to refresh Lavalink voice link: ${refreshError.message}`,
+                        'error'
+                    );
+                }
             }
 
             if (player.playing && player.queue?.current) {
