@@ -82,6 +82,15 @@ async function waitForVoiceState(guild, { attempts = 6, delay = 250 } = {}) {
   return me;
 }
 
+async function waitForChannel(guild, channelId, { attempts = 8, delay = 250 } = {}) {
+  let me = await fetchMe(guild);
+  for (let attempt = 0; attempt < attempts && me?.voice && me.voice.channelId !== channelId; attempt += 1) {
+    await wait(delay);
+    me = await fetchMe(guild);
+  }
+  return me;
+}
+
 async function setServerMute(guild, mute) {
   try {
     const me = await fetchMe(guild);
@@ -147,6 +156,8 @@ async function ensureAudible(client, guild, player, channel, { settleMs = 900 } 
     try {
       player?.setVoiceChannel?.(channel.id);
       actions.push("Asked the bot to join the voice channel.");
+      // Wait for the move to land so unmute/stage fixes target the right channel.
+      me = await waitForChannel(guild, channel.id);
     } catch {
       // The player may already be destroyed; the report below will explain it.
     }
