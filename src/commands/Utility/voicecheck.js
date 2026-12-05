@@ -29,6 +29,12 @@ function buildReport(client, guild, member) {
     ? voiceDiagnostics({ guild, channel, player, me })
     : { state: null, issues: ["No voice channel is selected."], ok: false };
 
+  const issues = [...diagnostics.issues];
+  if (member?.voice?.channelId && channel?.id && member.voice.channelId !== channel.id) {
+    issues.push(`You are in <#${member.voice.channelId}>, but the bot is playing in <#${channel.id}>.`);
+  }
+  const ok = issues.length === 0;
+
   const node = player?.shoukaku?.node;
   const nodeState = node?.state === State.CONNECTED ? "Connected" : String(node?.state || "Not connected");
   const ping = Number(player?.shoukaku?.ping);
@@ -54,13 +60,13 @@ function buildReport(client, guild, member) {
 
   const findings = new TextDisplayBuilder().setContent(
     `### Findings\n` +
-    (diagnostics.ok
+    (ok
       ? `> ${OK} Everything needed for audible playback is in place.`
-      : diagnostics.issues.map((issue) => `> ${BAD} ${issue}`).join("\n")),
+      : issues.map((issue) => `> ${BAD} ${issue}`).join("\n")),
   );
 
   const container = new ContainerBuilder()
-    .setAccentColor(diagnostics.ok ? 0x57F287 : 0xED4245)
+    .setAccentColor(ok ? 0x57F287 : 0xED4245)
     .addTextDisplayComponents(overview)
     .addSeparatorComponents(new SeparatorBuilder())
     .addTextDisplayComponents(findings);
